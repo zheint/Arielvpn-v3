@@ -83,6 +83,7 @@ object DefaultNetworkMonitor {
     private var listener: InterfaceUpdateListener? = null
 
     private var connectivity: ConnectivityManager? = null
+    @Volatile private var lastNotified: String? = null
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var handlerThread: HandlerThread? = null
 
@@ -121,6 +122,7 @@ object DefaultNetworkMonitor {
             override fun onLost(network: Network) {
                 if (network == defaultNetwork) {
                     defaultNetwork = null
+                    lastNotified = null
                     listener?.updateDefaultInterface("", -1, false, false)
                 }
             }
@@ -168,10 +170,12 @@ object DefaultNetworkMonitor {
         handlerThread?.quitSafely()
         handlerThread = null
         defaultNetwork = null
+        lastNotified = null
     }
 
     fun setListener(newListener: InterfaceUpdateListener?) {
         listener = newListener
+        lastNotified = null
         if (newListener != null) {
             val network = defaultNetwork
             if (network != null) {
@@ -196,6 +200,12 @@ object DefaultNetworkMonitor {
                 val metered = caps?.hasCapability(
                     NetworkCapabilities.NET_CAPABILITY_NOT_METERED,
                 ) == false
+                // Debounce: onCapabilitiesChanged fires repeatedly with
+                // the same interface; re-notifying resets the core's
+                // interface/dialer state every few seconds.
+                val key = "$name/$index"
+                if (key == lastNotified) return
+                lastNotified = key
                 AppLog.i(TAG, "monitor: updateDefaultInterface name=$name index=$index metered=$metered")
                 current.updateDefaultInterface(name, index, false, false) // SFA: metered/constrained always false
                 return
@@ -234,6 +244,7 @@ object LocalResolver : LocalDNSTransport {
             ctx.errorCode(2)
             return
         }
+        AppLog.i(TAG, "localDNS exchange via $network (${message.size} bytes)")
         val signal = CancellationSignal()
         ctx.onCancel(object : Func {
             override fun invoke() {
@@ -319,6 +330,8 @@ object LocalResolver : LocalDNSTransport {
 
 /** PlatformInterface implementation handed to libbox. */
 class PlatformImpl(private val service: ArielVpnService) : PlatformInterface {
+    private val ownerLogCount = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile private var lastIfaceLog: String? = null
 
     override fun localDNSTransport(): LocalDNSTransport = LocalResolver
 
@@ -357,6 +370,9 @@ class PlatformImpl(private val service: ArielVpnService) : PlatformInterface {
                 ).getUserId()
             }
         }.onFailure { Log.w(TAG, "findConnectionOwner failed", it) }.getOrDefault(-1)
+        if (ownerLogCount.incrementAndGet() <= 20) {
+            AppLog.i(TAG, "findConnectionOwner proto=$ipProtocol $sourceAddress:$sourcePort -> $destinationAddress:$destinationPort uid=$uid")
+        }
         if (uid < 0) {
             Log.w(TAG, "findConnectionOwner: no owner for $sourceAddress:$sourcePort -> $destinationAddress:$destinationPort")
             return ConnectionOwner().apply {
@@ -446,7 +462,8 @@ class PlatformImpl(private val service: ArielVpnService) : PlatformInterface {
                 else -> 0
             }
             val index = javaInterface?.index ?: runCatching { NetworkInterface.getByName(name)?.index ?: -1 }.getOrDefault(-1)
-            AppLog.i(TAG, "getInterfaces: $name index=$index mtu=$mtu addrs=$addresses gw=$gateway")
+            val ifaceLog = "getInterfaces: $name index=$index mtu=$mtu addrs=$addresses gw=$gateway"
+            if (ifaceLog != lastIfaceLog) { lastIfaceLog = ifaceLog; AppLog.i(TAG, ifaceLog) }
             result.add(
                 LibboxNetworkInterface().apply {
                     setIndex(index)

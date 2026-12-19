@@ -21,7 +21,16 @@ import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import io.nekohasekai.libbox.CommandClient
+import io.nekohasekai.libbox.CommandClientHandler
+import io.nekohasekai.libbox.CommandClientOptions
 import io.nekohasekai.libbox.CommandServer
+import io.nekohasekai.libbox.ConnectionEvents
+import io.nekohasekai.libbox.LogIterator
+import io.nekohasekai.libbox.OutboundGroupIterator
+import io.nekohasekai.libbox.OutboundGroupItemIterator
+import io.nekohasekai.libbox.StatusMessage
+import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.Notification
@@ -65,7 +74,7 @@ class ArielVpnService : VpnService(), CommandServerHandler {
                 commandServerListenPort = 0 // unix socket in basePath
                 commandServerSecret = ""
                 logMaxLines = 3000L // libbox 1.14.10: long
-                debug = false
+                debug = true // diagnostics: core debug messages to Log screen
             }
             Libbox.setup(options)
             libboxReady = true
@@ -74,6 +83,7 @@ class ArielVpnService : VpnService(), CommandServerHandler {
 
     private val executor = Executors.newSingleThreadExecutor()
     private var commandServer: CommandServer? = null
+    private var logClient: CommandClient? = null
     private var tunFd: ParcelFileDescriptor? = null
 
     override fun onCreate() {
@@ -149,6 +159,7 @@ class ArielVpnService : VpnService(), CommandServerHandler {
             if (!tunEstablished) {
                 error("VPN tunnel မတက်ပါ (openTun မခေါ်ရသေးပါ)")
             }
+            startLogClient()
             VpnState.status = VpnState.Status.STARTED
             VpnState.errorMessage = null
             startForegroundCompat("Arielvpn-v3 ချိတ်ထားပါတယ်")
@@ -161,6 +172,45 @@ class ArielVpnService : VpnService(), CommandServerHandler {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
+    }
+
+    /**
+     * Regular core logs do NOT arrive via writeDebugMessage (that is only
+     * for debug/panic messages); they stream over the command channel.
+     * Subscribe so the Log screen shows sing-box lines.
+     */
+    private fun startLogClient() {
+        runCatching {
+            val handler = object : CommandClientHandler {
+                override fun connected() { AppLog.i(TAG, "logClient connected") }
+                override fun disconnected(message: String) {
+                    AppLog.i(TAG, "logClient disconnected: $message")
+                }
+                override fun setDefaultLogLevel(level: Int) {}
+                override fun clearLogs() {}
+                override fun writeLogs(messageList: LogIterator) {
+                    while (messageList.hasNext()) {
+                        val entry = messageList.next()
+                        AppLog.add("sing-box", entry.message)
+                    }
+                }
+                override fun writeStatus(message: StatusMessage) {}
+                override fun writeGroups(message: OutboundGroupIterator) {}
+                override fun writeOutbounds(message: OutboundGroupItemIterator) {}
+                override fun initializeClashMode(modeList: StringIterator, currentMode: String) {}
+                override fun updateClashMode(newMode: String) {}
+                override fun writeConnectionEvents(events: ConnectionEvents) {}
+            }
+            val options = CommandClientOptions().apply {
+                addCommand(Libbox.CommandLog)
+            }
+            val client = CommandClient(handler, options)
+            logClient = client
+            Thread {
+                runCatching { client.connect() }
+                    .onFailure { AppLog.w(TAG, "logClient connect failed", it) }
+            }.start()
+        }.onFailure { AppLog.w(TAG, "logClient start failed", it) }
     }
 
     private fun stopCore() {
@@ -178,6 +228,8 @@ class ArielVpnService : VpnService(), CommandServerHandler {
 
     private fun cleanupCore() {
         tunEstablished = false
+        logClient?.let { runCatching { it.disconnect() } }
+        logClient = null
         val server = commandServer
         commandServer = null
         if (server != null) {
@@ -239,31 +291,54 @@ class ArielVpnService : VpnService(), CommandServerHandler {
             }
             AppLog.i(TAG, "openTun: inet4=${inet4Address.map { it.address() + "/" + it.prefix() }} inet6=${inet6Address.map { it.address() + "/" + it.prefix() }} mtu=${options.getMTU()}")
 
+            // Log every route list from the core, then GUARANTEE default
+            // routes: if the core list is empty or non-default, user
+            // traffic would never enter the tun (connected, no internet,
+            // zero node traffic). Adding 0.0.0.0/0 + ::/0 is dedup-safe;
+            // more-specific excludeRoute entries still win by longest
+            // prefix, and private IPs are direct-ruled in the config.
+            fun fmt(routes: List<RoutePrefix>) =
+                routes.map { it.address() + "/" + it.prefix() }
+            val inet4Routes = runCatching { options.getInet4RouteAddress().toPrefixList() }
+                .getOrDefault(emptyList())
+            val inet6Routes = runCatching { options.getInet6RouteAddress().toPrefixList() }
+                .getOrDefault(emptyList())
+            val inet4Excludes = runCatching { options.getInet4RouteExcludeAddress().toPrefixList() }
+                .getOrDefault(emptyList())
+            val inet6Excludes = runCatching { options.getInet6RouteExcludeAddress().toPrefixList() }
+                .getOrDefault(emptyList())
+            val inet4Range = runCatching { options.getInet4RouteRange().toPrefixList() }
+                .getOrDefault(emptyList())
+            val inet6Range = runCatching { options.getInet6RouteRange().toPrefixList() }
+                .getOrDefault(emptyList())
+            AppLog.i(TAG, "openTun: api=${Build.VERSION.SDK_INT} inet4Routes=${fmt(inet4Routes)} inet6Routes=${fmt(inet6Routes)} inet4Excludes=${fmt(inet4Excludes)} inet6Excludes=${fmt(inet6Excludes)} inet4Range=${fmt(inet4Range)} inet6Range=${fmt(inet6Range)}")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val inet4Routes = options.getInet4RouteAddress().toPrefixList()
-                if (inet4Routes.isNotEmpty()) {
-                    for (route in inet4Routes) builder.addRoute(route.toIpPrefix())
-                } else if (inet4Address.isNotEmpty()) {
+                for (route in inet4Routes) builder.addRoute(route.toIpPrefix())
+                for (route in inet6Routes) builder.addRoute(route.toIpPrefix())
+                if (inet4Address.isNotEmpty() &&
+                    inet4Routes.none { it.prefix() == 0 }
+                ) {
+                    AppLog.i(TAG, "openTun: adding guaranteed default route 0.0.0.0/0")
                     builder.addRoute("0.0.0.0", 0)
                 }
-                val inet6Routes = options.getInet6RouteAddress().toPrefixList()
-                if (inet6Routes.isNotEmpty()) {
-                    for (route in inet6Routes) builder.addRoute(route.toIpPrefix())
-                } else if (inet6Address.isNotEmpty()) {
+                if (inet6Address.isNotEmpty() &&
+                    inet6Routes.none { it.prefix() == 0 }
+                ) {
+                    AppLog.i(TAG, "openTun: adding guaranteed default route ::/0")
                     builder.addRoute("::", 0)
                 }
-                for (route in options.getInet4RouteExcludeAddress().toPrefixList()) {
-                    builder.excludeRoute(route.toIpPrefix())
-                }
-                for (route in options.getInet6RouteExcludeAddress().toPrefixList()) {
-                    builder.excludeRoute(route.toIpPrefix())
-                }
+                for (route in inet4Excludes) builder.excludeRoute(route.toIpPrefix())
+                for (route in inet6Excludes) builder.excludeRoute(route.toIpPrefix())
             } else {
-                for (route in options.getInet4RouteRange().toPrefixList()) {
-                    builder.addRoute(route.address(), route.prefix())
+                for (route in inet4Range) builder.addRoute(route.address(), route.prefix())
+                for (route in inet6Range) builder.addRoute(route.address(), route.prefix())
+                if (inet4Address.isNotEmpty() && inet4Range.none { it.prefix() == 0 }) {
+                    AppLog.i(TAG, "openTun: adding guaranteed default route 0.0.0.0/0 (pre-33)")
+                    builder.addRoute("0.0.0.0", 0)
                 }
-                for (route in options.getInet6RouteRange().toPrefixList()) {
-                    builder.addRoute(route.address(), route.prefix())
+                if (inet6Address.isNotEmpty() && inet6Range.none { it.prefix() == 0 }) {
+                    AppLog.i(TAG, "openTun: adding guaranteed default route ::/0 (pre-33)")
+                    builder.addRoute("::", 0)
                 }
             }
 

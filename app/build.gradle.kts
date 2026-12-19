@@ -17,8 +17,8 @@ android {
         minSdk = 24
         // Play requires targetSdk 36+ for new apps since 31 Aug 2026.
         targetSdk = 36
-        versionCode = 102
-        versionName = "1.0.2"
+        versionCode = 103
+        versionName = "1.0.3"
     }
 
     buildTypes {
