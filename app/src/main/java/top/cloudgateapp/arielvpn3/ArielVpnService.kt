@@ -18,6 +18,7 @@ import android.net.IpPrefix
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.system.OsConstants
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import io.nekohasekai.libbox.CommandServer
@@ -117,6 +118,13 @@ class ArielVpnService : VpnService(), CommandServerHandler {
                 ?: error("config မရှိသေးပါ")
             setupLibbox(this)
             DefaultNetworkMonitor.start(this)
+            // Give the monitor a moment to learn the real uplink before
+            // the core starts dialling (urltest/DNS race on cold start).
+            var waitedMs = 0
+            while (DefaultNetworkMonitor.defaultNetwork == null && waitedMs < 2000) {
+                Thread.sleep(100); waitedMs += 100
+            }
+            Log.i(TAG, "startCore: defaultNetwork=${DefaultNetworkMonitor.defaultNetwork} waited=${waitedMs}ms nodes=${Store.nodeCount}")
             val server = CommandServer(this, PlatformImpl(this))
             commandServer = server
             server.start()
@@ -184,6 +192,14 @@ class ArielVpnService : VpnService(), CommandServerHandler {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
         }
+        // Tell Android which real network underlies the VPN (connectivity
+        // validation / DNS), and claim both families we have addresses for.
+        DefaultNetworkMonitor.defaultNetwork?.let { network ->
+            runCatching { builder.setUnderlyingNetworks(arrayOf(network)) }
+                .onFailure { Log.w(TAG, "setUnderlyingNetworks failed", it) }
+        }
+        runCatching { builder.allowFamily(OsConstants.AF_INET) }
+        runCatching { builder.allowFamily(OsConstants.AF_INET6) }
 
         val inet4Address = options.getInet4Address().toPrefixList()
         for (address in inet4Address) {

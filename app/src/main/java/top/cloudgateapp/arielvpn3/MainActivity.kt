@@ -4,7 +4,11 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.net.Uri
 import android.net.VpnService
@@ -17,6 +21,7 @@ import android.provider.Settings
 import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
@@ -43,11 +48,13 @@ class MainActivity : Activity() {
     private lateinit var loginMessage: TextView
     private lateinit var nameText: TextView
     private lateinit var daysText: TextView
-    private lateinit var connectButton: Button
+    private lateinit var connectButton: PowerButton
+    private lateinit var powerLabel: TextView
     private lateinit var statusText: TextView
     private lateinit var batteryButton: Button
 
     private var busy = false
+    private var lastStatus: VpnState.Status? = null
     private var pendingConnectAfterVpnPermission = false
     private var pendingConnectAfterNotificationPermission = false
 
@@ -182,13 +189,23 @@ class MainActivity : Activity() {
             setPadding(0, dp(6), 0, dp(28))
         }
         homeLayout.addView(daysText)
-        connectButton = Button(this).apply {
-            text = "ချိတ်ရန်"
-            textSize = 24f
-            layoutParams = LinearLayout.LayoutParams(dp(220), dp(220))
-            setOnClickListener { onConnectClicked() }
+        connectButton = PowerButton(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(200), dp(200))
+            contentDescription = "ချိတ်ရန်"
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                onConnectClicked()
+            }
         }
         homeLayout.addView(connectButton)
+        powerLabel = TextView(this).apply {
+            text = "ချိတ်ရန်"
+            textSize = 22f
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(16), 0, 0)
+        }
+        homeLayout.addView(powerLabel)
         statusText = TextView(this).apply {
             textSize = 17f
             gravity = Gravity.CENTER
@@ -240,23 +257,52 @@ class MainActivity : Activity() {
         }
         nameText.text = Store.name
         daysText.text = "သက်တမ်း ${Store.daysLeft} ရက် ကျန်ပါတယ်"
-        when (VpnState.status) {
+        val status = VpnState.status
+        if (status != lastStatus) {
+            // Haptic on real state transitions only.
+            when (status) {
+                VpnState.Status.STARTED -> connectButton.performHapticFeedback(
+                    if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM
+                    else HapticFeedbackConstants.LONG_PRESS,
+                )
+                VpnState.Status.ERROR -> connectButton.performHapticFeedback(
+                    if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.REJECT
+                    else HapticFeedbackConstants.LONG_PRESS,
+                )
+                else -> Unit
+            }
+            lastStatus = status
+        }
+        when (status) {
             VpnState.Status.STARTED -> {
-                connectButton.text = "ဖြုတ်ရန်"
+                connectButton.setPowerState(PowerButton.State.ON)
+                powerLabel.text = "ဖြုတ်ရန်"
+                connectButton.contentDescription = "ဖြုတ်ရန်"
                 connectButton.isEnabled = !busy
-                if (!busy) statusText.text = "ချိတ်ပြီးပါပြီ"
+                if (!busy) {
+                    val nodes = Store.nodeCount
+                    statusText.text = if (nodes > 0) {
+                        "ချိတ်ပြီးပါပြီ · node $nodes ခု · အမြန်ဆုံး node ကို အလိုအလျောက် ရွေးထားပါတယ်"
+                    } else {
+                        "ချိတ်ပြီးပါပြီ"
+                    }
+                }
             }
             VpnState.Status.STARTING -> {
-                connectButton.text = "ချိတ်နေသည်…"
+                connectButton.setPowerState(PowerButton.State.BUSY)
+                powerLabel.text = "ချိတ်နေသည်…"
                 connectButton.isEnabled = false
                 if (!busy) statusText.text = "ချိတ်နေသည်…"
             }
             VpnState.Status.STOPPING -> {
-                connectButton.text = "ဖြုတ်နေသည်…"
+                connectButton.setPowerState(PowerButton.State.BUSY)
+                powerLabel.text = "ဖြုတ်နေသည်…"
                 connectButton.isEnabled = false
             }
             VpnState.Status.ERROR -> {
-                connectButton.text = "ချိတ်ရန်"
+                connectButton.setPowerState(PowerButton.State.ERROR)
+                powerLabel.text = "ချိတ်ရန်"
+                connectButton.contentDescription = "ချိတ်ရန်"
                 connectButton.isEnabled = !busy
                 if (!busy) {
                     statusText.text = VpnState.errorMessage?.let { "ချိတ်မရပါ: $it" }
@@ -264,8 +310,13 @@ class MainActivity : Activity() {
                 }
             }
             VpnState.Status.STOPPED -> {
-                connectButton.text = "ချိတ်ရန်"
+                connectButton.setPowerState(PowerButton.State.OFF)
+                powerLabel.text = "ချိတ်ရန်"
+                connectButton.contentDescription = "ချိတ်ရန်"
                 connectButton.isEnabled = !busy
+                if (!busy && statusText.text.isNullOrBlank()) {
+                    statusText.text = "ခလုတ်ကို နှိပ်ပြီး ချိတ်ပါ"
+                }
             }
         }
     }
@@ -467,6 +518,7 @@ class MainActivity : Activity() {
                         Store.name = result.json.optString("name", Store.name)
                         Store.daysLeft = result.json.optInt("days_left", Store.daysLeft)
                         Store.expires = result.json.optLong("expires", Store.expires)
+                        Store.nodeCount = result.json.optInt("nodes", Store.nodeCount)
                         busy = false
                         statusText.text = "ချိတ်နေသည်…"
                         startVpnService()
@@ -519,4 +571,73 @@ class MainActivity : Activity() {
         private const val REQUEST_NOTIFICATIONS = 1002
         private const val KEY_PENDING_CONNECT = "pending_connect"
     }
+}
+
+/**
+ * Big circular power on/off button (owner request 2026-12-20).
+ * Drawn with Canvas: filled circle + power symbol (arc + stem).
+ * Colour state: OFF grey, ON green, BUSY amber, ERROR red.
+ */
+class PowerButton(context: Context) : View(context) {
+
+    enum class State { OFF, ON, BUSY, ERROR }
+
+    private var state: State = State.OFF
+
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val symbolPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = Color.WHITE
+    }
+
+    init {
+        isClickable = true
+        isFocusable = true
+    }
+
+    fun setPowerState(newState: State) {
+        if (state != newState) {
+            state = newState
+            invalidate()
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val cx = width / 2f
+        val cy = height / 2f
+        val radius = minOf(width, height) / 2f - dp(6)
+        val baseColor = when (state) {
+            State.ON -> Color.rgb(46, 160, 67)
+            State.BUSY -> Color.rgb(230, 150, 20)
+            State.ERROR -> Color.rgb(200, 50, 50)
+            State.OFF -> Color.rgb(120, 125, 135)
+        }
+        // Soft outer ring
+        ringPaint.color = baseColor
+        ringPaint.alpha = 70
+        ringPaint.strokeWidth = dp(10).toFloat()
+        canvas.drawCircle(cx, cy, radius - dp(5), ringPaint)
+        // Filled circle
+        fillPaint.color = baseColor
+        fillPaint.alpha = if (isEnabled) 255 else 160
+        canvas.drawCircle(cx, cy, radius - dp(16), fillPaint)
+        // Power symbol: arc with a gap at top + vertical stem
+        val symbolRadius = radius * 0.42f
+        symbolPaint.strokeWidth = radius * 0.11f
+        val arcRect = RectF(cx - symbolRadius, cy - symbolRadius, cx + symbolRadius, cy + symbolRadius)
+        canvas.drawArc(arcRect, -55f, 290f, false, symbolPaint)
+        canvas.drawLine(cx, cy - symbolRadius * 1.25f, cx, cy - symbolRadius * 0.15f, symbolPaint)
+    }
+
+    private fun dp(value: Int): Int = TypedValue.applyDimension(
+        TypedValue.COMPLEX_UNIT_DIP,
+        value.toFloat(),
+        resources.displayMetrics,
+    ).toInt()
 }

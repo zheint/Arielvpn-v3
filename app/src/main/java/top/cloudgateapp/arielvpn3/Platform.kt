@@ -430,7 +430,7 @@ class PlatformImpl(private val service: ArielVpnService) : PlatformInterface {
                 javaInterface != null -> runCatching { javaInterface.mtu }.getOrDefault(0)
                 else -> 0
             }
-            val index = javaInterface?.index ?: -1
+            val index = javaInterface?.index ?: runCatching { NetworkInterface.getByName(name)?.index ?: -1 }.getOrDefault(-1)
             Log.i(TAG, "getInterfaces: $name index=$index mtu=$mtu addrs=$addresses gw=$gateway")
             result.add(
                 LibboxNetworkInterface().apply {

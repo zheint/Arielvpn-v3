@@ -35,6 +35,10 @@ object Store {
         get() = prefs(appContext).getLong("last_status_ok", 0L)
         set(value) = prefs(appContext).edit().putLong("last_status_ok", value).apply()
 
+    var nodeCount: Int
+        get() = prefs(appContext).getInt("node_count", 0)
+        set(value) = prefs(appContext).edit().putInt("node_count", value).apply()
+
     var fallbackDeviceId: String?
         get() = prefs(appContext).getString("fallback_device_id", null)
         set(value) = prefs(appContext).edit().putString("fallback_device_id", value).apply()
