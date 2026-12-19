@@ -86,8 +86,12 @@ object DefaultNetworkMonitor {
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var handlerThread: HandlerThread? = null
 
+    @Volatile
+    var appContext: Context? = null
+
     @Synchronized
     fun start(context: Context) {
+        appContext = context.applicationContext
         if (callback != null) return
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         connectivity = cm
@@ -98,17 +102,17 @@ object DefaultNetworkMonitor {
             override fun onAvailable(network: Network) {
                 val caps = cm.getNetworkCapabilities(network)
                 if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
-                    Log.i(TAG, "monitor: ignoring VPN network $network")
+                    AppLog.i(TAG, "monitor: ignoring VPN network $network")
                     return
                 }
-                Log.i(TAG, "monitor: onAvailable $network")
+                AppLog.i(TAG, "monitor: onAvailable $network")
                 defaultNetwork = network
                 notifyListener(network)
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-                    Log.i(TAG, "monitor: ignoring VPN caps $network")
+                    AppLog.i(TAG, "monitor: ignoring VPN caps $network")
                     return
                 }
                 if (network == defaultNetwork) notifyListener(network)
@@ -149,9 +153,9 @@ object DefaultNetworkMonitor {
                 !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
             ) {
                 defaultNetwork = active
-                Log.i(TAG, "monitor: fallback activeNetwork $active")
+                AppLog.i(TAG, "monitor: fallback activeNetwork $active")
             } else {
-                Log.i(TAG, "monitor: no non-VPN activeNetwork fallback")
+                AppLog.i(TAG, "monitor: no non-VPN activeNetwork fallback")
             }
         }
     }
@@ -192,8 +196,8 @@ object DefaultNetworkMonitor {
                 val metered = caps?.hasCapability(
                     NetworkCapabilities.NET_CAPABILITY_NOT_METERED,
                 ) == false
-                Log.i(TAG, "monitor: updateDefaultInterface name=$name index=$index metered=$metered")
-                current.updateDefaultInterface(name, index, metered, false)
+                AppLog.i(TAG, "monitor: updateDefaultInterface name=$name index=$index metered=$metered")
+                current.updateDefaultInterface(name, index, false, false) // SFA: metered/constrained always false
                 return
             }
             Thread.sleep(100)
@@ -209,6 +213,14 @@ object DefaultNetworkMonitor {
 object LocalResolver : LocalDNSTransport {
     private val executor = Executors.newCachedThreadPool()
 
+    private fun fallbackNetwork(): Network? {
+        val context = DefaultNetworkMonitor.appContext ?: return null
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val active = cm.activeNetwork ?: return null
+        val caps = cm.getNetworkCapabilities(active) ?: return null
+        return if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) null else active
+    }
+
     override fun raw(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
 
     override fun exchange(ctx: ExchangeContext, message: ByteArray) {
@@ -216,8 +228,9 @@ object LocalResolver : LocalDNSTransport {
             ctx.errorCode(2) // SERVFAIL; raw exchange needs API 29+
             return
         }
-        val network = DefaultNetworkMonitor.defaultNetwork
+        val network = DefaultNetworkMonitor.defaultNetwork ?: fallbackNetwork()
         if (network == null) {
+            AppLog.w(TAG, "localDNS exchange: no default network")
             ctx.errorCode(2)
             return
         }
@@ -248,11 +261,13 @@ object LocalResolver : LocalDNSTransport {
     }
 
     override fun lookup(ctx: ExchangeContext, network: String, domain: String) {
-        val defaultNetwork = DefaultNetworkMonitor.defaultNetwork
+        val defaultNetwork = DefaultNetworkMonitor.defaultNetwork ?: fallbackNetwork()
         if (defaultNetwork == null) {
+            AppLog.w(TAG, "localDNS lookup $domain: no default network")
             ctx.errorCode(2)
             return
         }
+        AppLog.i(TAG, "localDNS lookup $domain via $defaultNetwork")
         val name = domain.trimEnd('.')
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val type = when {
@@ -431,7 +446,7 @@ class PlatformImpl(private val service: ArielVpnService) : PlatformInterface {
                 else -> 0
             }
             val index = javaInterface?.index ?: runCatching { NetworkInterface.getByName(name)?.index ?: -1 }.getOrDefault(-1)
-            Log.i(TAG, "getInterfaces: $name index=$index mtu=$mtu addrs=$addresses gw=$gateway")
+            AppLog.i(TAG, "getInterfaces: $name index=$index mtu=$mtu addrs=$addresses gw=$gateway")
             result.add(
                 LibboxNetworkInterface().apply {
                     setIndex(index)

@@ -2,6 +2,7 @@ package top.cloudgateapp.arielvpn3
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.Context
@@ -224,6 +225,11 @@ class MainActivity : Activity() {
         }
         homeLayout.addView(batteryButton)
         homeLayout.addView(Button(this).apply {
+            text = "Log ကြည့်ရန်"
+            textSize = 14f
+            setOnClickListener { showLogDialog() }
+        })
+        homeLayout.addView(Button(this).apply {
             text = "code ပြောင်းရန် / ထွက်ရန်"
             textSize = 14f
             setOnClickListener { onLogoutClicked() }
@@ -393,6 +399,38 @@ class MainActivity : Activity() {
             expires = json.optLong("expires", 0L),
             daysLeft = json.optInt("days_left", 0),
         )
+    }
+
+    private fun showLogDialog() {
+        val logText = AppLog.dump()
+        val textView = TextView(this).apply {
+            text = logText
+            textSize = 11f
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setTextIsSelectable(true)
+        }
+        val scroll = ScrollView(this).apply { addView(textView) }
+        AlertDialog.Builder(this)
+            .setTitle("Log")
+            .setView(scroll)
+            .setPositiveButton("Copy") { _, _ ->
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE)
+                    as android.content.ClipboardManager
+                clipboard.setPrimaryClip(
+                    android.content.ClipData.newPlainText("Arielvpn-v3 log", logText),
+                )
+                statusText.text = "Log copy လုပ်ပြီးပါပြီ"
+            }
+            .setNeutralButton("Share") { _, _ ->
+                val share = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, "Arielvpn-v3 log")
+                    putExtra(Intent.EXTRA_TEXT, logText)
+                }
+                runCatching { startActivity(Intent.createChooser(share, "Log ပို့ရန်")) }
+            }
+            .setNegativeButton("ပိတ်ရန်", null)
+            .show()
     }
 
     private fun onLogoutClicked() {

@@ -124,7 +124,7 @@ class ArielVpnService : VpnService(), CommandServerHandler {
             while (DefaultNetworkMonitor.defaultNetwork == null && waitedMs < 2000) {
                 Thread.sleep(100); waitedMs += 100
             }
-            Log.i(TAG, "startCore: defaultNetwork=${DefaultNetworkMonitor.defaultNetwork} waited=${waitedMs}ms nodes=${Store.nodeCount}")
+            AppLog.i(TAG, "startCore: defaultNetwork=${DefaultNetworkMonitor.defaultNetwork} waited=${waitedMs}ms nodes=${Store.nodeCount}")
             val server = CommandServer(this, PlatformImpl(this))
             commandServer = server
             server.start()
@@ -135,9 +135,9 @@ class ArielVpnService : VpnService(), CommandServerHandler {
             VpnState.status = VpnState.Status.STARTED
             VpnState.errorMessage = null
             startForegroundCompat("Arielvpn-v3 ချိတ်ထားပါတယ်")
-            Log.i(TAG, "core started")
+            AppLog.i(TAG, "core started")
         } catch (e: Exception) {
-            Log.e(TAG, "core start failed", e)
+            AppLog.e(TAG, "core start failed", e)
             VpnState.status = VpnState.Status.ERROR
             VpnState.errorMessage = e.message ?: "ချိတ်မရပါ"
             cleanupCore()
@@ -188,18 +188,12 @@ class ArielVpnService : VpnService(), CommandServerHandler {
         val builder = Builder()
             .setSession("Arielvpn-v3")
             .setMtu(options.getMTU())
-            .setBlocking(true)
+        // SFA does NOT setBlocking(true): libbox/Go tun expects a
+        // non-blocking fd (default). Blocking mode can stall the core
+        // tun reader -> tunnel up, no traffic.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
         }
-        // Tell Android which real network underlies the VPN (connectivity
-        // validation / DNS), and claim both families we have addresses for.
-        DefaultNetworkMonitor.defaultNetwork?.let { network ->
-            runCatching { builder.setUnderlyingNetworks(arrayOf(network)) }
-                .onFailure { Log.w(TAG, "setUnderlyingNetworks failed", it) }
-        }
-        runCatching { builder.allowFamily(OsConstants.AF_INET) }
-        runCatching { builder.allowFamily(OsConstants.AF_INET6) }
 
         val inet4Address = options.getInet4Address().toPrefixList()
         for (address in inet4Address) {
@@ -217,15 +211,15 @@ class ArielVpnService : VpnService(), CommandServerHandler {
             if (dnsServers.isEmpty()) {
                 // Core gave no DNS address: point Android DNS at the tun
                 // gateway so queries enter the tunnel and get hijacked.
-                Log.i(TAG, "openTun: no DNS from core, using 172.19.0.2")
+                AppLog.i(TAG, "openTun: no DNS from core, using 172.19.0.2")
                 runCatching { builder.addDnsServer("172.19.0.2") }
             } else {
-                Log.i(TAG, "openTun: DNS servers $dnsServers")
+                AppLog.i(TAG, "openTun: DNS servers $dnsServers")
                 for (dnsServer in dnsServers) {
                     runCatching { builder.addDnsServer(dnsServer) }
                 }
             }
-            Log.i(TAG, "openTun: inet4=${inet4Address.map { it.address() + "/" + it.prefix() }} inet6=${inet6Address.map { it.address() + "/" + it.prefix() }} mtu=${options.getMTU()}")
+            AppLog.i(TAG, "openTun: inet4=${inet4Address.map { it.address() + "/" + it.prefix() }} inet6=${inet6Address.map { it.address() + "/" + it.prefix() }} mtu=${options.getMTU()}")
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val inet4Routes = options.getInet4RouteAddress().toPrefixList()
@@ -269,9 +263,8 @@ class ArielVpnService : VpnService(), CommandServerHandler {
                     }
                 }
             } else {
-                // Keep our own app traffic (API calls) out of the tunnel;
-                // core sockets are additionally protected via protect(fd).
-                runCatching { builder.addDisallowedApplication(packageName) }
+                // SFA does not disallow its own package by default;
+                // core sockets are protected via protect(fd).
                 for (pkg in excludePackages) {
                     if (pkg == packageName) continue
                     try {
@@ -287,6 +280,7 @@ class ArielVpnService : VpnService(), CommandServerHandler {
             ?: error("android: the application is not prepared or is revoked")
         tunFd?.let { runCatching { it.close() } }
         tunFd = pfd
+        AppLog.i(TAG, "openTun: established fd=${pfd.fd}")
         return pfd.fd
     }
 
@@ -330,6 +324,7 @@ class ArielVpnService : VpnService(), CommandServerHandler {
 
     override fun writeDebugMessage(message: String) {
         Log.d("sing-box", message)
+        AppLog.add("sing-box", message)
     }
 
     override fun triggerNativeCrash() {
