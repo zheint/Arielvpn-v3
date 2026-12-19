@@ -6,11 +6,14 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
 import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
@@ -42,9 +45,11 @@ class MainActivity : Activity() {
     private lateinit var daysText: TextView
     private lateinit var connectButton: Button
     private lateinit var statusText: TextView
+    private lateinit var batteryButton: Button
 
     private var busy = false
     private var pendingConnectAfterVpnPermission = false
+    private var pendingConnectAfterNotificationPermission = false
 
     private val pollRunnable = object : Runnable {
         override fun run() {
@@ -55,6 +60,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingConnectAfterVpnPermission =
+            savedInstanceState?.getBoolean(KEY_PENDING_CONNECT, false) ?: false
         Store.init(this)
         setContentView(buildUi())
         if (Store.token.isNullOrBlank()) {
@@ -63,6 +70,11 @@ class MainActivity : Activity() {
             showHome()
             checkStatusOnLaunch()
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_PENDING_CONNECT, pendingConnectAfterVpnPermission)
     }
 
     override fun onResume() {
@@ -183,6 +195,17 @@ class MainActivity : Activity() {
             setPadding(0, dp(24), 0, dp(8))
         }
         homeLayout.addView(statusText)
+        batteryButton = Button(this).apply {
+            text = "Battery restriction ပိတ်ပေးပါ"
+            textSize = 16f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(52),
+            ).apply { topMargin = dp(12); bottomMargin = dp(12) }
+            visibility = View.GONE
+            setOnClickListener { onBatteryClicked() }
+        }
+        homeLayout.addView(batteryButton)
         homeLayout.addView(Button(this).apply {
             text = "code ပြောင်းရန် / ထွက်ရန်"
             textSize = 14f
@@ -211,6 +234,10 @@ class MainActivity : Activity() {
 
     private fun refreshHomeState() {
         if (!::homeLayout.isInitialized || homeLayout.visibility != View.VISIBLE) return
+        if (::batteryButton.isInitialized) {
+            batteryButton.visibility =
+                if (isIgnoringBatteryOptimizations()) View.GONE else View.VISIBLE
+        }
         nameText.text = Store.name
         daysText.text = "သက်တမ်း ${Store.daysLeft} ရက် ကျန်ပါတယ်"
         when (VpnState.status) {
@@ -333,14 +360,47 @@ class MainActivity : Activity() {
             return
         }
         if (busy || VpnState.isBusy) return
-        requestNotificationPermission()
+        // Sequence dialogs: notification permission first, then VPN
+        // permission - never stack both system dialogs at once.
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingConnectAfterNotificationPermission = true
+            statusText.text = "အသိပေးချက် ခွင့်ပြုချက် တောင်းနေသည်…"
+            requestPermissions(
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQUEST_NOTIFICATIONS,
+            )
+            return
+        }
+        requestVpnPermissionThenConnect()
+    }
+
+    private fun requestVpnPermissionThenConnect() {
         val prepareIntent = VpnService.prepare(this)
         if (prepareIntent != null) {
             pendingConnectAfterVpnPermission = true
+            statusText.text = "VPN ခွင့်ပြုချက် တောင်းနေသည်… ပေါ်လာတဲ့ dialog မှာ OK နှိပ်ပါ"
             @Suppress("DEPRECATION")
             startActivityForResult(prepareIntent, REQUEST_VPN)
         } else {
             fetchConfigAndConnect()
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_NOTIFICATIONS &&
+            pendingConnectAfterNotificationPermission
+        ) {
+            pendingConnectAfterNotificationPermission = false
+            // Continue regardless of grant/deny - notification is optional.
+            requestVpnPermissionThenConnect()
         }
     }
 
@@ -349,21 +409,36 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQUEST_VPN && pendingConnectAfterVpnPermission) {
             pendingConnectAfterVpnPermission = false
-            if (resultCode == RESULT_OK) {
+            if (resultCode == RESULT_OK && VpnService.prepare(this) == null) {
                 fetchConfigAndConnect()
             } else {
-                statusText.text = "VPN ခွင့်ပြုချက် လိုအပ်ပါတယ်"
+                statusText.text =
+                    "VPN ခွင့်ပြုချက် မရပါ။ Connect ကို ပြန်နှိပ်ပြီး dialog မှာ OK နှိပ်ပေးပါ"
+                connectButton.isEnabled = true
+                refreshHomeState()
             }
         }
     }
 
-    private fun requestNotificationPermission() {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
-        }
+    // ---- Battery exemption ----
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        val pm = getSystemService(POWER_SERVICE) as? PowerManager ?: return true
+        return pm.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    private fun onBatteryClicked() {
+        // Separate user tap only - never stacked with VPN/notification dialogs.
+        val direct = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:$packageName"),
+        )
+        runCatching { startActivity(direct) }
+            .onFailure {
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                }
+            }
     }
 
     private fun fetchConfigAndConnect() {
@@ -442,5 +517,6 @@ class MainActivity : Activity() {
     companion object {
         private const val REQUEST_VPN = 1001
         private const val REQUEST_NOTIFICATIONS = 1002
+        private const val KEY_PENDING_CONNECT = "pending_connect"
     }
 }

@@ -122,8 +122,6 @@ class ArielVpnService : VpnService(), CommandServerHandler {
             server.start()
             val overrides = OverrideOptions().apply {
                 setAutoRedirect(false)
-                setIncludePackage(StringListIterator(emptyList()))
-                setExcludePackage(StringListIterator(emptyList()))
             }
             server.startOrReloadService(config, overrides)
             VpnState.status = VpnState.Status.STARTED
@@ -197,11 +195,21 @@ class ArielVpnService : VpnService(), CommandServerHandler {
         }
 
         if (options.getAutoRoute()) {
-            runCatching {
-                for (dnsServer in options.getDNSServerAddress().toList()) {
-                    builder.addDnsServer(dnsServer)
+            val dnsServers = runCatching { options.getDNSServerAddress().toList() }
+                .onFailure { Log.w(TAG, "no DNS server address from core", it) }
+                .getOrDefault(emptyList())
+            if (dnsServers.isEmpty()) {
+                // Core gave no DNS address: point Android DNS at the tun
+                // gateway so queries enter the tunnel and get hijacked.
+                Log.i(TAG, "openTun: no DNS from core, using 172.19.0.2")
+                runCatching { builder.addDnsServer("172.19.0.2") }
+            } else {
+                Log.i(TAG, "openTun: DNS servers $dnsServers")
+                for (dnsServer in dnsServers) {
+                    runCatching { builder.addDnsServer(dnsServer) }
                 }
-            }.onFailure { Log.w(TAG, "no DNS server address from core", it) }
+            }
+            Log.i(TAG, "openTun: inet4=${inet4Address.map { it.address() + "/" + it.prefix() }} inet6=${inet6Address.map { it.address() + "/" + it.prefix() }} mtu=${options.getMTU()}")
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val inet4Routes = options.getInet4RouteAddress().toPrefixList()

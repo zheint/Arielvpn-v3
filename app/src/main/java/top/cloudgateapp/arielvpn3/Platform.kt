@@ -96,11 +96,21 @@ object DefaultNetworkMonitor {
         val handler = Handler(thread.looper)
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                val caps = cm.getNetworkCapabilities(network)
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
+                    Log.i(TAG, "monitor: ignoring VPN network $network")
+                    return
+                }
+                Log.i(TAG, "monitor: onAvailable $network")
                 defaultNetwork = network
                 notifyListener(network)
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    Log.i(TAG, "monitor: ignoring VPN caps $network")
+                    return
+                }
                 if (network == defaultNetwork) notifyListener(network)
             }
 
@@ -115,6 +125,7 @@ object DefaultNetworkMonitor {
         val request = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
         try {
             when {
@@ -131,7 +142,17 @@ object DefaultNetworkMonitor {
             Log.w(TAG, "network callback registration failed", e)
         }
         if (defaultNetwork == null) {
-            defaultNetwork = cm.activeNetwork
+            val active = cm.activeNetwork
+            val caps = active?.let { cm.getNetworkCapabilities(it) }
+            if (active != null && caps != null &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            ) {
+                defaultNetwork = active
+                Log.i(TAG, "monitor: fallback activeNetwork $active")
+            } else {
+                Log.i(TAG, "monitor: no non-VPN activeNetwork fallback")
+            }
         }
     }
 
@@ -171,6 +192,7 @@ object DefaultNetworkMonitor {
                 val metered = caps?.hasCapability(
                     NetworkCapabilities.NET_CAPABILITY_NOT_METERED,
                 ) == false
+                Log.i(TAG, "monitor: updateDefaultInterface name=$name index=$index metered=$metered")
                 current.updateDefaultInterface(name, index, metered, false)
                 return
             }
@@ -303,21 +325,35 @@ class PlatformImpl(private val service: ArielVpnService) : PlatformInterface {
         destinationAddress: String,
         destinationPort: Int,
     ): ConnectionOwner {
-        val uid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val cm = service.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            val ownerUid = cm.getConnectionOwnerUid(
-                ipProtocol,
-                InetSocketAddress(sourceAddress, sourcePort),
-                InetSocketAddress(destinationAddress, destinationPort),
-            )
-            if (ownerUid == Process.INVALID_UID) error("android: connection owner not found")
-            ownerUid
-        } else {
-            Libbox.findConnectionOwner(
-                ipProtocol, sourceAddress, sourcePort, destinationAddress, destinationPort,
-            ).getUserId()
+        // Never throw: a failed owner lookup must not break routing
+        // (package_name direct rules simply won't match).
+        val uid = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val cm = service.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                val ownerUid = cm.getConnectionOwnerUid(
+                    ipProtocol,
+                    InetSocketAddress(sourceAddress, sourcePort),
+                    InetSocketAddress(destinationAddress, destinationPort),
+                )
+                if (ownerUid == Process.INVALID_UID) -1 else ownerUid
+            } else {
+                Libbox.findConnectionOwner(
+                    ipProtocol, sourceAddress, sourcePort, destinationAddress, destinationPort,
+                ).getUserId()
+            }
+        }.onFailure { Log.w(TAG, "findConnectionOwner failed", it) }.getOrDefault(-1)
+        if (uid < 0) {
+            Log.w(TAG, "findConnectionOwner: no owner for $sourceAddress:$sourcePort -> $destinationAddress:$destinationPort")
+            return ConnectionOwner().apply {
+                setUserId(-1)
+                setUserName("")
+                setProcessPath("")
+                setAndroidPackageNames(StringListIterator(emptyList()))
+            }
         }
-        val packages = service.packageManager.getPackagesForUid(uid)?.toList() ?: emptyList()
+        val packages = runCatching {
+            service.packageManager.getPackagesForUid(uid)?.toList() ?: emptyList()
+        }.getOrDefault(emptyList())
         return ConnectionOwner().apply {
             setUserId(uid)
             setUserName(packages.firstOrNull() ?: "")
@@ -347,42 +383,59 @@ class PlatformImpl(private val service: ArielVpnService) : PlatformInterface {
             if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
             val name = linkProperties.interfaceName ?: continue
             if (name == DefaultNetworkMonitor.myInterfaceName) continue
-            val javaInterface = javaInterfaces.find { it.name == name } ?: continue
+            // Java NetworkInterface is optional enrichment only - never gate
+            // on it (it can be missing/incomplete on some Android builds).
+            val javaInterface = javaInterfaces.find { it.name == name }
             val type = when {
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Libbox.InterfaceTypeWIFI
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Libbox.InterfaceTypeCellular
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Libbox.InterfaceTypeEthernet
                 else -> Libbox.InterfaceTypeOther
             }
-            var flags = 0
-            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                flags = flags or OsConstants.IFF_UP or OsConstants.IFF_RUNNING
-            }
-            if (javaInterface.isLoopback) flags = flags or OsConstants.IFF_LOOPBACK
-            if (javaInterface.isPointToPoint) flags = flags or OsConstants.IFF_POINTOPOINT
-            if (runCatching { javaInterface.supportsMulticast() }.getOrDefault(false)) {
+            var flags = OsConstants.IFF_UP or OsConstants.IFF_RUNNING
+            if (javaInterface?.isLoopback == true) flags = flags or OsConstants.IFF_LOOPBACK
+            if (javaInterface?.isPointToPoint == true) flags = flags or OsConstants.IFF_POINTOPOINT
+            if (javaInterface != null &&
+                runCatching { javaInterface.supportsMulticast() }.getOrDefault(false)
+            ) {
                 flags = flags or OsConstants.IFF_MULTICAST
             }
-            val addresses = javaInterface.interfaceAddresses.map { address ->
-                val host = if (address.address is Inet6Address) {
-                    // Strip IPv6 zone suffix (fe80::1%wlan0) - libbox rejects it.
-                    Inet6Address.getByAddress(address.address.address).hostAddress
+            // Addresses from LinkProperties first; Java interface as fallback.
+            var addresses = linkProperties.linkAddresses.mapNotNull { linkAddress ->
+                val addr = linkAddress.address ?: return@mapNotNull null
+                val host = if (addr is Inet6Address) {
+                    Inet6Address.getByAddress(addr.address).hostAddress
                 } else {
-                    address.address.hostAddress
+                    addr.hostAddress
+                } ?: return@mapNotNull null
+                "$host/${linkAddress.prefixLength}"
+            }
+            if (addresses.isEmpty() && javaInterface != null) {
+                addresses = javaInterface.interfaceAddresses.map { address ->
+                    val host = if (address.address is Inet6Address) {
+                        Inet6Address.getByAddress(address.address.address).hostAddress
+                    } else {
+                        address.address.hostAddress
+                    }
+                    "$host/${address.networkPrefixLength}"
                 }
-                "$host/${address.networkPrefixLength}"
             }
             val gateway = linkProperties.routes
                 .filter { it.destination.prefixLength == 0 }
                 .mapNotNull { it.gateway }
                 .filterNot { it.isAnyLocalAddress }
                 .mapNotNull { it.hostAddress }
+            val mtu = when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && linkProperties.mtu > 0 -> linkProperties.mtu
+                javaInterface != null -> runCatching { javaInterface.mtu }.getOrDefault(0)
+                else -> 0
+            }
+            val index = javaInterface?.index ?: -1
+            Log.i(TAG, "getInterfaces: $name index=$index mtu=$mtu addrs=$addresses gw=$gateway")
             result.add(
-                // Explicit gomobile setters (acronym fields such as MTU /
-                // DNSServer do not map to lowercase Kotlin properties).
                 LibboxNetworkInterface().apply {
-                    setIndex(javaInterface.index)
-                    setMTU(runCatching { javaInterface.mtu }.getOrDefault(0))
+                    setIndex(index)
+                    setMTU(mtu)
                     setName(name)
                     setAddresses(StringListIterator(addresses))
                     setFlags(flags)
