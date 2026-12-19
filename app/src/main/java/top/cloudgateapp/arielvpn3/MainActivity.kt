@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.Context
 import android.graphics.Canvas
@@ -78,7 +79,116 @@ class MainActivity : Activity() {
             showHome()
             checkStatusOnLaunch()
         }
+        handleDebugIntent(intent)
     }
+
+    // ---- Debug/CI self-test hook (debuggable builds only) ----
+    // adb shell am start -n top.cloudgateapp.arielvpn3/.MainActivity \
+    //   --es voucher ARIEL-XXXX-XXXX-XXXX --ez autoconnect true \
+    //   --ez selftest true --es device_id emulator-ci-fixed
+    // Logs "SELFTEST OK ..." / "SELFTEST FAIL ..." to logcat + AppLog.
+    // Release APKs are not debuggable, so this is inert for customers.
+    private fun handleDebugIntent(intent: Intent?) {
+        val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (!debuggable || intent == null) return
+        val voucher = intent.getStringExtra("voucher")?.trim()?.uppercase()
+        val autoconnect = intent.getBooleanExtra("autoconnect", false)
+        val selftest = intent.getBooleanExtra("selftest", false)
+        if (voucher.isNullOrEmpty() && !autoconnect && !selftest) return
+        intent.getStringExtra("device_id")?.takeIf { it.isNotBlank() }?.let {
+            DeviceId.debugOverride = it
+        }
+        AppLog.i("SELFTEST", "START voucher=${!voucher.isNullOrEmpty()} autoconnect=$autoconnect selftest=$selftest")
+        Thread {
+            val baselineIp = if (selftest) selfTestTraceIp() else null
+            AppLog.i("SELFTEST", "baseline ip=$baselineIp")
+            if (!voucher.isNullOrEmpty()) {
+                when (val result = Api.login(voucher)) {
+                    is Api.Result.Success -> runOnUiThread {
+                        Store.voucher = voucher
+                        saveSession(result.json)
+                        showHome()
+                        AppLog.i("SELFTEST", "login OK")
+                        if (autoconnect) onConnectClicked()
+                    }
+                    is Api.Result.ApiError ->
+                        AppLog.e("SELFTEST", "FAIL login api error ${result.code}")
+                    is Api.Result.NetworkError ->
+                        AppLog.e("SELFTEST", "FAIL login network error")
+                }
+            } else if (autoconnect) {
+                runOnUiThread { onConnectClicked() }
+            }
+            if (selftest) runSelfTest(baselineIp)
+        }.start()
+    }
+
+    private fun runSelfTest(baselineIp: String?) {
+        val deadline = System.currentTimeMillis() + 90_000
+        while (System.currentTimeMillis() < deadline &&
+            VpnState.status != VpnState.Status.STARTED
+        ) {
+            if (VpnState.status == VpnState.Status.ERROR) {
+                AppLog.e("SELFTEST", "FAIL vpn error ${VpnState.errorMessage}")
+                return
+            }
+            Thread.sleep(1000)
+        }
+        if (VpnState.status != VpnState.Status.STARTED) {
+            AppLog.e("SELFTEST", "FAIL vpn not started status=${VpnState.status}")
+            return
+        }
+        AppLog.i("SELFTEST", "vpn STARTED, fetching through tunnel")
+        var lastReason = "no attempt"
+        repeat(6) { attempt ->
+            Thread.sleep(if (attempt == 0) 3000 else 5000)
+            val google = selfTestHttpCode("https://www.google.com/generate_204")
+            val facebook = selfTestHttpCode("https://www.facebook.com/")
+            val ip = selfTestTraceIp()
+            AppLog.i(
+                "SELFTEST",
+                "attempt=${attempt + 1} google=$google facebook=$facebook ip=$ip baseline=$baselineIp",
+            )
+            val ipChanged = baselineIp.isNullOrBlank() || (!ip.isNullOrBlank() && ip != baselineIp)
+            if (google == 204 && facebook in 200..399 && ipChanged) {
+                AppLog.i("SELFTEST", "OK google=$google facebook=$facebook ip=$ip baseline=$baselineIp")
+                return
+            }
+            lastReason = "google=$google facebook=$facebook ip=$ip baseline=$baselineIp"
+        }
+        AppLog.e("SELFTEST", "FAIL $lastReason")
+    }
+
+    private fun selfTestHttpCode(url: String): Int = runCatching {
+        val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        conn.connectTimeout = 10_000
+        conn.readTimeout = 10_000
+        conn.instanceFollowRedirects = false
+        conn.setRequestProperty("User-Agent", "Arielvpn-v3-selftest")
+        try {
+            conn.responseCode
+        } finally {
+            conn.disconnect()
+        }
+    }.onFailure { AppLog.w("SELFTEST", "fetch $url failed: ${it.message}") }
+        .getOrDefault(-1)
+
+    private fun selfTestTraceIp(): String? = runCatching {
+        val conn = java.net.URL("https://www.cloudflare.com/cdn-cgi/trace")
+            .openConnection() as java.net.HttpURLConnection
+        conn.connectTimeout = 10_000
+        conn.readTimeout = 10_000
+        try {
+            conn.inputStream.bufferedReader().readText()
+                .lineSequence()
+                .firstOrNull { it.startsWith("ip=") }
+                ?.removePrefix("ip=")
+                ?.trim()
+        } finally {
+            conn.disconnect()
+        }
+    }.onFailure { AppLog.w("SELFTEST", "trace failed: ${it.message}") }
+        .getOrNull()
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)

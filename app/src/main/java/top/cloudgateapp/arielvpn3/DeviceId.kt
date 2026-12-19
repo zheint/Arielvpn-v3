@@ -22,7 +22,14 @@ object DeviceId {
     @Volatile
     private var cached: String? = null
 
+    // Debug/CI only: set from MainActivity when the build is debuggable
+    // and a device_id intent extra is present, so one test voucher can
+    // be reused across fresh emulators. Never set in release builds.
+    @Volatile
+    var debugOverride: String? = null
+
     fun get(): String {
+        debugOverride?.let { return it }
         cached?.let { return it }
         val id = runCatching { keystoreId() }
             .onFailure { Log.w(TAG, "keystore device id failed, using fallback", it) }
