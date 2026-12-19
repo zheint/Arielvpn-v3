@@ -1,0 +1,86 @@
+name: Build Arielvpn-v3
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Decode launcher icons
+        run: python3 tools/decode-icons.py
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.13
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: Install Android SDK 36
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Build release APKs (arm64 + universal, debug-signed)
+        run: gradle assembleRelease --stacktrace
+
+      - name: Dump libbox API (diagnostic, never fails the build)
+        if: always()
+        run: |
+          AAR=$(find ~/.gradle -name 'libbox-1.14.10.aar' 2>/dev/null | head -1) || true
+          echo "libbox AAR: $AAR"
+          if [ -n "$AAR" ]; then
+            sha256sum "$AAR" || true
+            unzip -p "$AAR" classes.jar > /tmp/libbox-classes.jar || true
+            for cls in PlatformInterface CommandServerHandler TunOptions \
+                       Libbox SetupOptions LocalDNSTransport \
+                       NetworkInterface ConnectionOwner OverrideOptions \
+                       StringIterator InterfaceUpdateListener; do
+              echo "===== io.nekohasekai.libbox.$cls ====="
+              javap -classpath /tmp/libbox-classes.jar \
+                "io.nekohasekai.libbox.$cls" || true
+            done
+          fi
+        continue-on-error: true
+
+      - name: Rename APKs
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/*arm64-v8a*.apk dist/Arielvpn-v3-arm64.apk
+          cp app/build/outputs/apk/release/*universal*.apk dist/Arielvpn-v3-universal.apk
+          ls -lh dist/
+
+      - name: Build release AAB (no splits, debug-signed)
+        run: gradle bundleRelease -PdisableSplits --stacktrace
+
+      - name: Rename AAB
+        run: |
+          cp app/build/outputs/bundle/release/*.aab dist/Arielvpn-v3.aab
+          ls -lh dist/
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: Arielvpn-v3-apks
+          path: |
+            dist/Arielvpn-v3-arm64.apk
+            dist/Arielvpn-v3-universal.apk
+
+      - name: Upload AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: Arielvpn-v3-aab
+          path: dist/Arielvpn-v3.aab
