@@ -468,11 +468,19 @@ class MainActivity : Activity() {
 
     private fun requestVpnPermissionThenConnect() {
         val prepareIntent = VpnService.prepare(this)
+        AppLog.i("MainActivity", "prepare() intent=${prepareIntent != null}")
         if (prepareIntent != null) {
             pendingConnectAfterVpnPermission = true
             statusText.text = "VPN ခွင့်ပြုချက် တောင်းနေသည်… ပေါ်လာတဲ့ dialog မှာ OK နှိပ်ပါ"
-            @Suppress("DEPRECATION")
-            startActivityForResult(prepareIntent, REQUEST_VPN)
+            try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(prepareIntent, REQUEST_VPN)
+            } catch (e: Exception) {
+                pendingConnectAfterVpnPermission = false
+                AppLog.e("MainActivity", "VPN permission dialog launch failed", e)
+                statusText.text = "VPN ခွင့်ပြုချက် dialog ဖွင့်မရပါ: ${e.message}"
+                connectButton.isEnabled = true
+            }
         } else {
             fetchConfigAndConnect()
         }
@@ -498,6 +506,7 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQUEST_VPN && pendingConnectAfterVpnPermission) {
             pendingConnectAfterVpnPermission = false
+            AppLog.i("MainActivity", "VPN permission result=$resultCode prepareNull=${VpnService.prepare(this) == null}")
             if (resultCode == RESULT_OK && VpnService.prepare(this) == null) {
                 fetchConfigAndConnect()
             } else {
@@ -531,6 +540,12 @@ class MainActivity : Activity() {
     }
 
     private fun fetchConfigAndConnect() {
+        // Final consent gate: never start the service without it.
+        if (VpnService.prepare(this) != null) {
+            AppLog.w("MainActivity", "fetchConfigAndConnect blocked: no VPN consent")
+            requestVpnPermissionThenConnect()
+            return
+        }
         val token = Store.token
         if (token.isNullOrBlank()) {
             showLogin(null)

@@ -47,6 +47,10 @@ class ArielVpnService : VpnService(), CommandServerHandler {
         @Volatile
         private var libboxReady = false
 
+        /** True only after openTun actually established the TUN. */
+        @Volatile
+        var tunEstablished = false
+
         @Synchronized
         fun setupLibbox(context: Context) {
             if (libboxReady) return
@@ -114,6 +118,16 @@ class ArielVpnService : VpnService(), CommandServerHandler {
 
     private fun startCore() {
         try {
+            // Never show connected without VPN consent + TUN.
+            if (prepare(this) != null) {
+                AppLog.e(TAG, "startCore: VPN permission not granted (prepare != null)")
+                VpnState.status = VpnState.Status.ERROR
+                VpnState.errorMessage = "VPN ခွင့်ပြုချက် မရသေးပါ"
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return
+            }
+            tunEstablished = false
             val config = Store.cachedConfig()
                 ?: error("config မရှိသေးပါ")
             setupLibbox(this)
@@ -132,6 +146,9 @@ class ArielVpnService : VpnService(), CommandServerHandler {
                 setAutoRedirect(false)
             }
             server.startOrReloadService(config, overrides)
+            if (!tunEstablished) {
+                error("VPN tunnel မတက်ပါ (openTun မခေါ်ရသေးပါ)")
+            }
             VpnState.status = VpnState.Status.STARTED
             VpnState.errorMessage = null
             startForegroundCompat("Arielvpn-v3 ချိတ်ထားပါတယ်")
@@ -160,6 +177,7 @@ class ArielVpnService : VpnService(), CommandServerHandler {
     }
 
     private fun cleanupCore() {
+        tunEstablished = false
         val server = commandServer
         commandServer = null
         if (server != null) {
@@ -280,6 +298,7 @@ class ArielVpnService : VpnService(), CommandServerHandler {
             ?: error("android: the application is not prepared or is revoked")
         tunFd?.let { runCatching { it.close() } }
         tunFd = pfd
+        tunEstablished = true
         AppLog.i(TAG, "openTun: established fd=${pfd.fd}")
         return pfd.fd
     }
