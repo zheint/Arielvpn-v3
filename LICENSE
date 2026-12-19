@@ -1,0 +1,31 @@
+Arielvpn-v3 is free software: you can redistribute it and/or modify it
+under the terms of the GNU General Public License as published by the
+Free Software Foundation, either version 3 of the License, or (at your
+option) any later version.
+
+This program is distributed in the hope that it will be useful, but
+WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+General Public License for more details.
+
+You should have received a copy of the GNU General Public License along
+with this program. If not, see <https://www.gnu.org/licenses/gpl-3.0.txt>.
+
+Upstream components and their licences:
+
+- sing-box core (embedded via the libbox AAR), Copyright (C) SagerNet /
+  nekohasekai: GPL-3.0-or-later, with the additional term that no
+  derivative work may use the sing-box name or imply association with
+  the sing-box project without prior consent. This app uses its own
+  name (Arielvpn-v3) and package and implies no such association.
+  Source: https://github.com/SagerNet/sing-box
+- SFA (sing-box-for-android) platform-layer behaviour was used as the
+  reference for the VPN/platform implementation in this app:
+  GPL-3.0-or-later with the same additional term.
+  Source: https://github.com/SagerNet/sing-box-for-android
+- libbox AAR mirror used for the prebuilt core binary:
+  https://github.com/singbox-android/libbox (GPL-3.0)
+
+TODO before public release: replace this notice file with the full
+GPL-3.0 licence text (https://www.gnu.org/licenses/gpl-3.0.txt) and
+make the corresponding source of this app available to recipients.

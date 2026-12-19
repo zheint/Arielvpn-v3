@@ -1,0 +1,393 @@
+/*
+ * VPN service hosting the embedded sing-box core (libbox v1.14.10).
+ * Lifecycle follows the SFA (sing-box-for-android) bg/ layer behaviour
+ * by SagerNet / nekohasekai (GPL-3.0-or-later + no-name-association term).
+ * This app uses its own name/package and is distributed under GPL-3.0.
+ * See README.md / LICENSE.
+ */
+package top.cloudgateapp.arielvpn3
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.net.IpPrefix
+import android.net.VpnService
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import io.nekohasekai.libbox.CommandServer
+import io.nekohasekai.libbox.CommandServerHandler
+import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.Notification
+import io.nekohasekai.libbox.OverrideOptions
+import io.nekohasekai.libbox.RoutePrefix
+import io.nekohasekai.libbox.RoutePrefixIterator
+import io.nekohasekai.libbox.SetupOptions
+import io.nekohasekai.libbox.SystemProxyStatus
+import io.nekohasekai.libbox.TunOptions
+import java.io.File
+import java.net.InetAddress
+import java.util.concurrent.Executors
+
+class ArielVpnService : VpnService(), CommandServerHandler {
+
+    companion object {
+        private const val TAG = "ArielVpnService"
+        const val ACTION_START = "top.cloudgateapp.arielvpn3.START"
+        const val ACTION_STOP = "top.cloudgateapp.arielvpn3.STOP"
+        private const val CHANNEL_ID = "arielvpn3_status"
+        private const val NOTIFICATION_ID = 1
+
+        @Volatile
+        private var libboxReady = false
+
+        @Synchronized
+        fun setupLibbox(context: Context) {
+            if (libboxReady) return
+            val baseDir = context.filesDir.apply { mkdirs() }
+            val workingDir = File(baseDir, "sing-box").apply { mkdirs() }
+            val tempDir = context.cacheDir.apply { mkdirs() }
+            val options = SetupOptions().apply {
+                basePath = baseDir.absolutePath
+                workingPath = workingDir.absolutePath
+                tempPath = tempDir.absolutePath
+                fixAndroidStack = true
+                commandServerListenPort = 0 // unix socket in basePath
+                commandServerSecret = ""
+                logMaxLines = 3000
+                debug = false
+            }
+            Libbox.setup(options)
+            libboxReady = true
+        }
+    }
+
+    private val executor = Executors.newSingleThreadExecutor()
+    private var commandServer: CommandServer? = null
+    private var tunFd: ParcelFileDescriptor? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        Store.init(this)
+        createNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                executor.execute { stopCore() }
+            }
+            else -> {
+                // Must call startForeground promptly after
+                // startForegroundService(), before any slow work.
+                startForegroundCompat("ချိတ်နေသည်…")
+                if (VpnState.status == VpnState.Status.STARTED ||
+                    VpnState.status == VpnState.Status.STARTING
+                ) {
+                    return START_NOT_STICKY
+                }
+                VpnState.status = VpnState.Status.STARTING
+                VpnState.errorMessage = null
+                executor.execute { startCore() }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onRevoke() {
+        // Another VPN took over, or the user revoked permission.
+        Log.w(TAG, "onRevoke")
+        executor.execute { stopCore() }
+        super.onRevoke()
+    }
+
+    override fun onDestroy() {
+        executor.execute { stopCore() }
+        super.onDestroy()
+    }
+
+    private fun startCore() {
+        try {
+            val config = Store.cachedConfig()
+                ?: error("config မရှိသေးပါ")
+            setupLibbox(this)
+            DefaultNetworkMonitor.start(this)
+            val server = CommandServer(this, PlatformImpl(this))
+            commandServer = server
+            server.start()
+            val overrides = OverrideOptions().apply {
+                setAutoRedirect(false)
+                setIncludePackage(StringListIterator(emptyList()))
+                setExcludePackage(StringListIterator(emptyList()))
+            }
+            server.startOrReloadService(config, overrides)
+            VpnState.status = VpnState.Status.STARTED
+            VpnState.errorMessage = null
+            startForegroundCompat("Arielvpn-v3 ချိတ်ထားပါတယ်")
+            Log.i(TAG, "core started")
+        } catch (e: Exception) {
+            Log.e(TAG, "core start failed", e)
+            VpnState.status = VpnState.Status.ERROR
+            VpnState.errorMessage = e.message ?: "ချိတ်မရပါ"
+            cleanupCore()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    private fun stopCore() {
+        if (VpnState.status == VpnState.Status.STOPPED) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
+        VpnState.status = VpnState.Status.STOPPING
+        cleanupCore()
+        VpnState.status = VpnState.Status.STOPPED
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun cleanupCore() {
+        val server = commandServer
+        commandServer = null
+        if (server != null) {
+            runCatching { server.closeService() }
+                .onFailure { Log.w(TAG, "closeService failed", it) }
+            runCatching { server.close() }
+                .onFailure { Log.w(TAG, "command server close failed", it) }
+        }
+        tunFd?.let { runCatching { it.close() } }
+        tunFd = null
+        DefaultNetworkMonitor.stop()
+        DefaultNetworkMonitor.setListener(null)
+        DefaultNetworkMonitor.myInterfaceName = null
+    }
+
+    /**
+     * Called by libbox (PlatformInterface.openTun) on a Go thread.
+     * Builds the Android TUN from the core's TunOptions and returns the fd.
+     * libbox dups the fd; we keep the ParcelFileDescriptor and close it on
+     * stop/revoke. Getters are called explicitly: Kotlin synthetic
+     * properties break on acronym-led getters such as getMTU().
+     */
+    fun openTun(options: TunOptions): Int {
+        if (prepare(this) != null) error("android: missing vpn permission")
+
+        val builder = Builder()
+            .setSession("Arielvpn-v3")
+            .setMtu(options.getMTU())
+            .setBlocking(true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            builder.setMetered(false)
+        }
+
+        val inet4Address = options.getInet4Address().toPrefixList()
+        for (address in inet4Address) {
+            builder.addAddress(address.address(), address.prefix())
+        }
+        val inet6Address = options.getInet6Address().toPrefixList()
+        for (address in inet6Address) {
+            builder.addAddress(address.address(), address.prefix())
+        }
+
+        if (options.getAutoRoute()) {
+            runCatching {
+                for (dnsServer in options.getDNSServerAddress().toList()) {
+                    builder.addDnsServer(dnsServer)
+                }
+            }.onFailure { Log.w(TAG, "no DNS server address from core", it) }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val inet4Routes = options.getInet4RouteAddress().toPrefixList()
+                if (inet4Routes.isNotEmpty()) {
+                    for (route in inet4Routes) builder.addRoute(route.toIpPrefix())
+                } else if (inet4Address.isNotEmpty()) {
+                    builder.addRoute("0.0.0.0", 0)
+                }
+                val inet6Routes = options.getInet6RouteAddress().toPrefixList()
+                if (inet6Routes.isNotEmpty()) {
+                    for (route in inet6Routes) builder.addRoute(route.toIpPrefix())
+                } else if (inet6Address.isNotEmpty()) {
+                    builder.addRoute("::", 0)
+                }
+                for (route in options.getInet4RouteExcludeAddress().toPrefixList()) {
+                    builder.excludeRoute(route.toIpPrefix())
+                }
+                for (route in options.getInet6RouteExcludeAddress().toPrefixList()) {
+                    builder.excludeRoute(route.toIpPrefix())
+                }
+            } else {
+                for (route in options.getInet4RouteRange().toPrefixList()) {
+                    builder.addRoute(route.address(), route.prefix())
+                }
+                for (route in options.getInet6RouteRange().toPrefixList()) {
+                    builder.addRoute(route.address(), route.prefix())
+                }
+            }
+
+            val includePackages = runCatching { options.getIncludePackage().toList() }
+                .getOrDefault(emptyList())
+            val excludePackages = runCatching { options.getExcludePackage().toList() }
+                .getOrDefault(emptyList())
+            if (includePackages.isNotEmpty()) {
+                for (pkg in includePackages) {
+                    if (pkg == packageName) continue
+                    try {
+                        builder.addAllowedApplication(pkg)
+                    } catch (e: PackageManager.NameNotFoundException) {
+                        Log.w(TAG, "addAllowedApplication failed: $pkg")
+                    }
+                }
+            } else {
+                // Keep our own app traffic (API calls) out of the tunnel;
+                // core sockets are additionally protected via protect(fd).
+                runCatching { builder.addDisallowedApplication(packageName) }
+                for (pkg in excludePackages) {
+                    if (pkg == packageName) continue
+                    try {
+                        builder.addDisallowedApplication(pkg)
+                    } catch (e: PackageManager.NameNotFoundException) {
+                        Log.w(TAG, "addDisallowedApplication failed: $pkg")
+                    }
+                }
+            }
+        }
+
+        val pfd = builder.establish()
+            ?: error("android: the application is not prepared or is revoked")
+        tunFd?.let { runCatching { it.close() } }
+        tunFd = pfd
+        return pfd.fd
+    }
+
+    private fun RoutePrefixIterator.toPrefixList(): List<RoutePrefix> {
+        val result = mutableListOf<RoutePrefix>()
+        while (hasNext()) result.add(next())
+        return result
+    }
+
+    private fun RoutePrefix.toIpPrefix(): IpPrefix =
+        IpPrefix(InetAddress.getByName(address()), prefix())
+
+    // ---- CommandServerHandler ----
+
+    override fun serviceStop() {
+        executor.execute { stopCore() }
+    }
+
+    override fun serviceReload() {
+        executor.execute {
+            val server = commandServer ?: return@execute
+            val config = Store.cachedConfig() ?: return@execute
+            runCatching {
+                server.startOrReloadService(
+                    config,
+                    OverrideOptions().apply { setAutoRedirect(false) },
+                )
+            }.onFailure { Log.e(TAG, "service reload failed", it) }
+        }
+    }
+
+    override fun getSystemProxyStatus(): SystemProxyStatus =
+        SystemProxyStatus().apply {
+            setAvailable(false)
+            setEnabled(false)
+        }
+
+    override fun setSystemProxyEnabled(enabled: Boolean) {
+        // No Android system HTTP proxy in this app.
+    }
+
+    override fun writeDebugMessage(message: String) {
+        Log.d("sing-box", message)
+    }
+
+    override fun triggerNativeCrash() {
+        // Refuse: never crash a customer app on core request.
+        Log.w(TAG, "triggerNativeCrash ignored")
+    }
+
+    override fun connectSSHAgent(): Int = -1
+
+    // ---- Notifications ----
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID,
+                    "Arielvpn-v3 အခြေအနေ",
+                    NotificationManager.IMPORTANCE_LOW,
+                ),
+            )
+        }
+    }
+
+    private fun startForegroundCompat(text: String) {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stopIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, ArielVpnService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Arielvpn-v3")
+            .setContentText(text)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentIntent(openIntent)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .addAction(R.mipmap.ic_launcher, "ဖြုတ်ရန်", stopIntent)
+            .build()
+        if (Build.VERSION.SDK_INT >= 30) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED,
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    fun sendCoreNotification(notification: Notification) {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channelId = "core-${notification.typeID}"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    channelId,
+                    notification.typeName.ifBlank { "Arielvpn-v3" },
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ),
+            )
+        }
+        val built = NotificationCompat.Builder(this, channelId)
+            .setContentTitle(notification.title)
+            .setContentText(notification.body)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setAutoCancel(true)
+            .build()
+        manager.notify(notification.identifier, notification.typeID, built)
+    }
+
+    fun cancelCoreNotification(identifier: String, typeID: Int) {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.cancel(identifier, typeID)
+    }
+}

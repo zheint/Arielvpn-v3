@@ -1,0 +1,446 @@
+package top.cloudgateapp.arielvpn3
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.net.VpnService
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.InputType
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.widget.Button
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.core.content.ContextCompat
+import org.json.JSONObject
+
+/**
+ * Single Activity, plain Views (lowest compile risk - no Compose).
+ * Burmese UI: voucher login, then one big Connect/Disconnect button.
+ * No profile/import/server-list/settings UI by design.
+ */
+class MainActivity : Activity() {
+
+    private val handler = Handler(Looper.getMainLooper())
+
+    private lateinit var loginLayout: LinearLayout
+    private lateinit var homeLayout: LinearLayout
+    private lateinit var voucherInput: EditText
+    private lateinit var loginButton: Button
+    private lateinit var loginMessage: TextView
+    private lateinit var nameText: TextView
+    private lateinit var daysText: TextView
+    private lateinit var connectButton: Button
+    private lateinit var statusText: TextView
+
+    private var busy = false
+    private var pendingConnectAfterVpnPermission = false
+
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            refreshHomeState()
+            handler.postDelayed(this, 500)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Store.init(this)
+        setContentView(buildUi())
+        if (Store.token.isNullOrBlank()) {
+            showLogin(null)
+        } else {
+            showHome()
+            checkStatusOnLaunch()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        handler.post(pollRunnable)
+    }
+
+    override fun onPause() {
+        handler.removeCallbacks(pollRunnable)
+        super.onPause()
+    }
+
+    // ---- UI construction ----
+
+    private fun dp(value: Int): Int = TypedValue.applyDimension(
+        TypedValue.COMPLEX_UNIT_DIP,
+        value.toFloat(),
+        resources.displayMetrics,
+    ).toInt()
+
+    private fun buildUi(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(24), dp(40), dp(24), dp(24))
+        }
+
+        val logo = ImageView(this).apply {
+            setImageResource(R.mipmap.ic_launcher)
+            layoutParams = LinearLayout.LayoutParams(dp(120), dp(120))
+        }
+        root.addView(logo)
+
+        root.addView(TextView(this).apply {
+            text = "Arielvpn-v3"
+            textSize = 26f
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, dp(24))
+        })
+
+        // Login section
+        loginLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        loginLayout.addView(TextView(this).apply {
+            text = "Voucher code ထည့်ပါ"
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(12))
+        })
+        voucherInput = EditText(this).apply {
+            hint = "ARIEL-XXXX-XXXX-XXXX"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+            gravity = Gravity.CENTER
+            textSize = 18f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        loginLayout.addView(voucherInput)
+        loginButton = Button(this).apply {
+            text = "ဝင်ရန်"
+            textSize = 18f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(56),
+            ).apply { topMargin = dp(16) }
+            setOnClickListener { onLoginClicked() }
+        }
+        loginLayout.addView(loginButton)
+        loginMessage = TextView(this).apply {
+            textSize = 16f
+            setTextColor(Color.rgb(183, 28, 28))
+            gravity = Gravity.CENTER
+            setPadding(0, dp(16), 0, 0)
+        }
+        loginLayout.addView(loginMessage)
+        root.addView(loginLayout)
+
+        // Home section
+        homeLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        nameText = TextView(this).apply {
+            textSize = 20f
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+        }
+        homeLayout.addView(nameText)
+        daysText = TextView(this).apply {
+            textSize = 17f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(6), 0, dp(28))
+        }
+        homeLayout.addView(daysText)
+        connectButton = Button(this).apply {
+            text = "ချိတ်ရန်"
+            textSize = 24f
+            layoutParams = LinearLayout.LayoutParams(dp(220), dp(220))
+            setOnClickListener { onConnectClicked() }
+        }
+        homeLayout.addView(connectButton)
+        statusText = TextView(this).apply {
+            textSize = 17f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(24), 0, dp(8))
+        }
+        homeLayout.addView(statusText)
+        homeLayout.addView(Button(this).apply {
+            text = "code ပြောင်းရန် / ထွက်ရန်"
+            textSize = 14f
+            setOnClickListener { onLogoutClicked() }
+        })
+        root.addView(homeLayout)
+
+        return ScrollView(this).apply { addView(root) }
+    }
+
+    private fun showLogin(message: String?) {
+        loginLayout.visibility = View.VISIBLE
+        homeLayout.visibility = View.GONE
+        loginMessage.text = message ?: ""
+        loginButton.isEnabled = true
+        busy = false
+    }
+
+    private fun showHome() {
+        loginLayout.visibility = View.GONE
+        homeLayout.visibility = View.VISIBLE
+        nameText.text = Store.name
+        daysText.text = "သက်တမ်း ${Store.daysLeft} ရက် ကျန်ပါတယ်"
+        refreshHomeState()
+    }
+
+    private fun refreshHomeState() {
+        if (!::homeLayout.isInitialized || homeLayout.visibility != View.VISIBLE) return
+        nameText.text = Store.name
+        daysText.text = "သက်တမ်း ${Store.daysLeft} ရက် ကျန်ပါတယ်"
+        when (VpnState.status) {
+            VpnState.Status.STARTED -> {
+                connectButton.text = "ဖြုတ်ရန်"
+                connectButton.isEnabled = !busy
+                if (!busy) statusText.text = "ချိတ်ပြီးပါပြီ"
+            }
+            VpnState.Status.STARTING -> {
+                connectButton.text = "ချိတ်နေသည်…"
+                connectButton.isEnabled = false
+                if (!busy) statusText.text = "ချိတ်နေသည်…"
+            }
+            VpnState.Status.STOPPING -> {
+                connectButton.text = "ဖြုတ်နေသည်…"
+                connectButton.isEnabled = false
+            }
+            VpnState.Status.ERROR -> {
+                connectButton.text = "ချိတ်ရန်"
+                connectButton.isEnabled = !busy
+                if (!busy) {
+                    statusText.text = VpnState.errorMessage?.let { "ချိတ်မရပါ: $it" }
+                        ?: "ချိတ်မရပါ၊ ပြန်စမ်းကြည့်ပါ"
+                }
+            }
+            VpnState.Status.STOPPED -> {
+                connectButton.text = "ချိတ်ရန်"
+                connectButton.isEnabled = !busy
+            }
+        }
+    }
+
+    // ---- Login / status ----
+
+    private fun onLoginClicked() {
+        val voucher = voucherInput.text.toString().trim().uppercase()
+        if (voucher.isEmpty()) {
+            loginMessage.text = "Voucher code ထည့်ပါ"
+            return
+        }
+        loginButton.isEnabled = false
+        loginMessage.text = "စစ်နေသည်…"
+        Thread {
+            val result = Api.login(voucher)
+            runOnUiThread {
+                when (result) {
+                    is Api.Result.Success -> {
+                        Store.voucher = voucher
+                        saveSession(result.json)
+                        showHome()
+                    }
+                    is Api.Result.ApiError -> {
+                        loginButton.isEnabled = true
+                        loginMessage.text = burmeseError(result.code)
+                    }
+                    is Api.Result.NetworkError -> {
+                        loginButton.isEnabled = true
+                        loginMessage.text = NETWORK_ERROR_MM
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun checkStatusOnLaunch() {
+        val token = Store.token ?: return
+        Thread {
+            val result = Api.status(token)
+            runOnUiThread {
+                when (result) {
+                    is Api.Result.Success -> {
+                        saveSession(result.json)
+                        showHome()
+                    }
+                    is Api.Result.ApiError -> {
+                        // expired / disabled / device_mismatch / bad token:
+                        // clear session, disconnect, back to login.
+                        disconnectService()
+                        Store.clearSession()
+                        showLogin(burmeseError(result.code))
+                    }
+                    is Api.Result.NetworkError -> {
+                        val graceMs = 48L * 60 * 60 * 1000
+                        val lastOk = Store.lastStatusOk
+                        if (lastOk > 0 && System.currentTimeMillis() - lastOk <= graceMs) {
+                            // Offline grace: keep using the app for 48h.
+                            showHome()
+                            statusText.text = NETWORK_ERROR_MM
+                        } else {
+                            showLogin(NETWORK_ERROR_MM)
+                        }
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun saveSession(json: JSONObject) {
+        Store.saveSession(
+            token = json.optString("token"),
+            name = json.optString("name"),
+            expires = json.optLong("expires", 0L),
+            daysLeft = json.optInt("days_left", 0),
+        )
+    }
+
+    private fun onLogoutClicked() {
+        disconnectService()
+        Store.clearSession()
+        voucherInput.text.clear()
+        showLogin(null)
+    }
+
+    // ---- Connect / disconnect ----
+
+    private fun onConnectClicked() {
+        if (VpnState.isConnected) {
+            disconnectService()
+            statusText.text = "ဖြုတ်ပြီးပါပြီ"
+            return
+        }
+        if (busy || VpnState.isBusy) return
+        requestNotificationPermission()
+        val prepareIntent = VpnService.prepare(this)
+        if (prepareIntent != null) {
+            pendingConnectAfterVpnPermission = true
+            @Suppress("DEPRECATION")
+            startActivityForResult(prepareIntent, REQUEST_VPN)
+        } else {
+            fetchConfigAndConnect()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_VPN && pendingConnectAfterVpnPermission) {
+            pendingConnectAfterVpnPermission = false
+            if (resultCode == RESULT_OK) {
+                fetchConfigAndConnect()
+            } else {
+                statusText.text = "VPN ခွင့်ပြုချက် လိုအပ်ပါတယ်"
+            }
+        }
+    }
+
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+        }
+    }
+
+    private fun fetchConfigAndConnect() {
+        val token = Store.token
+        if (token.isNullOrBlank()) {
+            showLogin(null)
+            return
+        }
+        busy = true
+        connectButton.isEnabled = false
+        statusText.text = "config ယူနေသည်…"
+        Thread {
+            val result = Api.singbox(token)
+            runOnUiThread {
+                when (result) {
+                    is Api.Result.Success -> {
+                        val config = result.json.optJSONObject("config")
+                        if (config == null) {
+                            busy = false
+                            statusText.text = "config မရပါ၊ ပြန်စမ်းကြည့်ပါ"
+                            refreshHomeState()
+                            return@runOnUiThread
+                        }
+                        Store.saveConfig(config.toString())
+                        // Refresh name/days from the same response.
+                        Store.name = result.json.optString("name", Store.name)
+                        Store.daysLeft = result.json.optInt("days_left", Store.daysLeft)
+                        Store.expires = result.json.optLong("expires", Store.expires)
+                        busy = false
+                        statusText.text = "ချိတ်နေသည်…"
+                        startVpnService()
+                    }
+                    is Api.Result.ApiError -> {
+                        busy = false
+                        if (result.httpStatus in 400..499) {
+                            disconnectService()
+                            Store.clearSession()
+                            showLogin(burmeseError(result.code))
+                        } else {
+                            connectWithCachedConfigOrError(burmeseError(result.code))
+                        }
+                    }
+                    is Api.Result.NetworkError -> {
+                        busy = false
+                        connectWithCachedConfigOrError(NETWORK_ERROR_MM)
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun connectWithCachedConfigOrError(errorText: String) {
+        if (Store.cachedConfig() != null) {
+            statusText.text = "config အဟောင်းဖြင့် ချိတ်နေသည်…"
+            startVpnService()
+        } else {
+            statusText.text = errorText
+            refreshHomeState()
+        }
+    }
+
+    private fun startVpnService() {
+        val intent = Intent(this, ArielVpnService::class.java)
+            .setAction(ArielVpnService.ACTION_START)
+        ContextCompat.startForegroundService(this, intent)
+        refreshHomeState()
+    }
+
+    private fun disconnectService() {
+        if (VpnState.status == VpnState.Status.STOPPED) return
+        val intent = Intent(this, ArielVpnService::class.java)
+            .setAction(ArielVpnService.ACTION_STOP)
+        runCatching { startService(intent) }
+    }
+
+    companion object {
+        private const val REQUEST_VPN = 1001
+        private const val REQUEST_NOTIFICATIONS = 1002
+    }
+}
