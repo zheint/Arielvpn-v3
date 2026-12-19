@@ -59,7 +59,7 @@ class ArielVpnService : VpnService(), CommandServerHandler {
                 fixAndroidStack = true
                 commandServerListenPort = 0 // unix socket in basePath
                 commandServerSecret = ""
-                logMaxLines = 3000
+                logMaxLines = 3000L // libbox 1.14.10: long
                 debug = false
             }
             Libbox.setup(options)

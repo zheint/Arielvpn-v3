@@ -377,10 +377,6 @@ class PlatformImpl(private val service: ArielVpnService) : PlatformInterface {
                 .mapNotNull { it.gateway }
                 .filterNot { it.isAnyLocalAddress }
                 .mapNotNull { it.hostAddress }
-            val dnsSearchDomain = linkProperties.domains
-                ?.split(Regex("[,\\s]+"))
-                ?.filter { it.isNotEmpty() }
-                ?: emptyList()
             result.add(
                 // Explicit gomobile setters (acronym fields such as MTU /
                 // DNSServer do not map to lowercase Kotlin properties).
@@ -396,7 +392,7 @@ class PlatformImpl(private val service: ArielVpnService) : PlatformInterface {
                             linkProperties.dnsServers.mapNotNull { it.hostAddress },
                         ),
                     )
-                    setDNSSearchDomain(StringListIterator(dnsSearchDomain))
+                    // libbox 1.14.10 NetworkInterface has no DNSSearchDomain setter.
                     setGateway(StringListIterator(gateway))
                     setMetered(
                         !caps.hasCapability(
