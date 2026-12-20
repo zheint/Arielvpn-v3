@@ -18,7 +18,8 @@ for i in $(seq 1 30); do
     Y=$(echo "$BOUNDS" | sed -E 's/bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]"/\2 \4/' | awk '{print int(($1+$2)/2)}')
     echo "Tapping OK at $X $Y"
     adb shell input tap "$X" "$Y"
-    break
+    sleep 3
+    if adb logcat -d | grep -q "vpn STARTED"; then break; fi
   fi
   sleep 2
 done
