@@ -43,17 +43,6 @@ object Store {
         get() = prefs(appContext).getString("fallback_device_id", null)
         set(value) = prefs(appContext).edit().putString("fallback_device_id", value).apply()
 
-    /**
-     * User has been to the battery-settings screen and come back.
-     * MIUI "No restrictions" does not set
-     * PowerManager.isIgnoringBatteryOptimizations, so without this the
-     * battery button would never disappear on Mi phones. Device-level:
-     * deliberately not cleared by clearSession().
-     */
-    var batteryStepDone: Boolean
-        get() = prefs(appContext).getBoolean("battery_step_done", false)
-        set(value) = prefs(appContext).edit().putBoolean("battery_step_done", value).apply()
-
     fun saveSession(token: String, name: String, expires: Long, daysLeft: Int) {
         prefs(appContext).edit()
             .putString("token", token)

@@ -6,6 +6,7 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.ComponentName
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -60,6 +61,8 @@ class MainActivity : Activity() {
     private var pendingConnectAfterVpnPermission = false
     private var pendingConnectAfterNotificationPermission = false
     private var batterySettingsOpened = false
+    private var lastBatteryCheckMs = 0L
+    private var cachedBatteryUnrestricted = false
 
     private val pollRunnable = object : Runnable {
         override fun run() {
@@ -199,14 +202,17 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (batterySettingsOpened) {
-            // Back from battery settings. MIUI "No restrictions" does
-            // not set isIgnoringBatteryOptimizations, so remember the
-            // step as done or the button would show forever on Mi.
+            // Back from battery settings: verify for real, never hide
+            // on tap/return alone (owner rule). Button disappears
+            // only when unrestricted is actually detected.
             batterySettingsOpened = false
-            Store.batteryStepDone = true
+            lastBatteryCheckMs = 0L
             if (::statusText.isInitialized && !busy && !VpnState.isBusy) {
-                statusText.text =
+                statusText.text = if (isBatteryUnrestricted()) {
                     "Battery restriction ပိတ်ပြီးပါပြီ။ Mi ဖုန်းဆို Settings မှာ Autostart ကိုလည်း ဖွင့်ပေးပါ"
+                } else {
+                    "Battery restriction မပိတ်ရသေးပါ။ ခလုတ်နှိပ်ပြီး No restrictions ကို ရွေးပေးပါ"
+                }
             }
             refreshHomeState()
         }
@@ -382,11 +388,7 @@ class MainActivity : Activity() {
         if (!::homeLayout.isInitialized || homeLayout.visibility != View.VISIBLE) return
         if (::batteryButton.isInitialized) {
             batteryButton.visibility =
-                if (isIgnoringBatteryOptimizations() || Store.batteryStepDone) {
-                    View.GONE
-                } else {
-                    View.VISIBLE
-                }
+                if (isBatteryUnrestricted()) View.GONE else View.VISIBLE
         }
         nameText.text = Store.name
         daysText.text = "သက်တမ်း ${Store.daysLeft} ရက် ကျန်ပါတယ်"
@@ -652,18 +654,105 @@ class MainActivity : Activity() {
         return pm.isIgnoringBatteryOptimizations(packageName)
     }
 
+    /**
+     * Real verification only: AOSP whitelist OR MIUI PowerKeeper
+     * per-app mode "No restrictions" (bgControl=noRestrict in its
+     * provider). MIUI manual No-restrictions does not set
+     * isIgnoringBatteryOptimizations, hence the provider check.
+     * Unknown/refused provider = not verified = button stays.
+     */
+    private fun isBatteryUnrestricted(): Boolean {
+        if (isIgnoringBatteryOptimizations()) return true
+        val now = System.currentTimeMillis()
+        if (now - lastBatteryCheckMs < 2000) return cachedBatteryUnrestricted
+        lastBatteryCheckMs = now
+        cachedBatteryUnrestricted = miuiPowerKeeperNoRestrict() == true
+        return cachedBatteryUnrestricted
+    }
+
+    private fun miuiPowerKeeperNoRestrict(): Boolean? {
+        if (!isXiaomiDevice()) return null
+        return try {
+            contentResolver.query(
+                Uri.parse("content://com.miui.powerkeeper.configure/userTable"),
+                arrayOf("pkgName", "bgControl"),
+                "pkgName = ?",
+                arrayOf(packageName),
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    "noRestrict" == cursor.getString(
+                        cursor.getColumnIndexOrThrow("bgControl"),
+                    )
+                } else {
+                    false // no row = default restricted mode
+                }
+            }
+        } catch (e: Exception) {
+            AppLog.w("MainActivity", "PowerKeeper query failed: ${e.message}")
+            null
+        }
+    }
+
+    private fun isXiaomiDevice(): Boolean {
+        val manufacturer = Build.MANUFACTURER?.lowercase().orEmpty()
+        if (manufacturer.contains("xiaomi") || manufacturer.contains("redmi") ||
+            manufacturer.contains("poco")
+        ) {
+            return true
+        }
+        return systemProperty("ro.miui.ui.version.name").isNotEmpty() ||
+            systemProperty("ro.mi.os.version.name").isNotEmpty()
+    }
+
+    private fun systemProperty(key: String): String = try {
+        val cls = Class.forName("android.os.SystemProperties")
+        cls.getMethod("get", String::class.java).invoke(null, key) as? String ?: ""
+    } catch (e: Exception) {
+        ""
+    }
+
     private fun onBatteryClicked() {
         // Separate user tap only - never stacked with VPN/notification dialogs.
-        val direct = Intent(
-            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-            Uri.parse("package:$packageName"),
-        )
-        // Only mark the step done when settings actually opened and
-        // the user returns (handled in onResume).
-        val opened = runCatching { startActivity(direct) }.isSuccess ||
-            runCatching {
-                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-            }.isSuccess
+        // On MIUI the standard dialog is hijacked into a multi-mode
+        // picker; open PowerKeeper per-app screen where the user picks
+        // "No restrictions", which we then verify via its provider.
+        var opened = false
+        if (isXiaomiDevice()) {
+            val label = runCatching {
+                packageManager.getApplicationLabel(
+                    packageManager.getApplicationInfo(packageName, 0),
+                ).toString()
+            }.getOrDefault("")
+            val vendor = Intent().apply {
+                component = ComponentName(
+                    "com.miui.powerkeeper",
+                    "com.miui.powerkeeper.ui.HiddenAppsConfigActivity",
+                )
+                putExtra("package_name", packageName)
+                putExtra("package_label", label)
+            }
+            opened = runCatching { startActivity(vendor) }.isSuccess
+            if (!opened) {
+                val fallback = Intent("miui.intent.action.HIDDEN_APPS_CONFIG_ACTIVITY")
+                    .putExtra("package_name", packageName)
+                    .putExtra("package_label", label)
+                opened = runCatching { startActivity(fallback) }.isSuccess
+            }
+            if (opened && ::statusText.isInitialized) {
+                statusText.text = "No restrictions ကို ရွေးပေးပါ"
+            }
+        }
+        if (!opened) {
+            val direct = Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:$packageName"),
+            )
+            opened = runCatching { startActivity(direct) }.isSuccess ||
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                }.isSuccess
+        }
         batterySettingsOpened = opened
     }
 
