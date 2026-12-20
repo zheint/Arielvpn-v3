@@ -104,7 +104,9 @@ class MainActivity : Activity() {
             savedInstanceState?.getBoolean(KEY_PENDING_CONNECT, false) ?: false
         Store.init(this)
         setContentView(buildUi())
-        if (Store.token.isNullOrBlank()) {
+        if (!Store.importLink.isNullOrBlank()) {
+            showHome()
+        } else if (Store.token.isNullOrBlank()) {
             showLogin(null)
         } else {
             showHome()
@@ -325,6 +327,16 @@ class MainActivity : Activity() {
             setPadding(0, dp(16), 0, 0)
         }
         loginLayout.addView(loginMessage)
+        // Secondary generic import (own sub/config link). Voucher stays primary.
+        loginLayout.addView(Button(this).apply {
+            text = "Sub link ဖြင့် ဝင်ရန်"
+            textSize = 14f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(24) }
+            setOnClickListener { showImportDialog() }
+        })
         root.addView(loginLayout)
 
         // Home section
@@ -424,7 +436,7 @@ class MainActivity : Activity() {
         loginLayout.visibility = View.GONE
         homeLayout.visibility = View.VISIBLE
         nameText.text = Store.name
-        daysText.text = "သက်တမ်း ${Store.daysLeft} ရက် ကျန်ပါတယ်"
+        daysText.text = if (!Store.importLink.isNullOrBlank()) "ကိုယ်ပိုင် sub link" else "သက်တမ်း ${Store.daysLeft} ရက် ကျန်ပါတယ်"
         refreshHomeState()
     }
 
@@ -468,7 +480,7 @@ class MainActivity : Activity() {
                 if (isBatteryUnrestricted()) View.GONE else View.VISIBLE
         }
         nameText.text = Store.name
-        daysText.text = "သက်တမ်း ${Store.daysLeft} ရက် ကျန်ပါတယ်"
+        daysText.text = if (!Store.importLink.isNullOrBlank()) "ကိုယ်ပိုင် sub link" else "သက်တမ်း ${Store.daysLeft} ရက် ကျန်ပါတယ်"
         if (::announcementText.isInitialized) {
             val announcement = Store.announcement.trim()
             if (announcement != lastAnnouncementRendered) {
@@ -572,6 +584,44 @@ class MainActivity : Activity() {
                 }
             }
         }.start()
+    }
+
+    private fun showImportDialog() {
+        val input = EditText(this).apply {
+            hint = "https://… (sub link / config link)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setPadding(dp(20), dp(16), dp(20), dp(16))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Sub link ဖြင့် ဝင်ရန်")
+            .setMessage("ကိုယ်ပိုင် subscription link သို့မဟုတ် config link ကို ထည့်ပါ")
+            .setView(input)
+            .setPositiveButton("ဝင်ရန်") { _, _ ->
+                val link = input.text.toString().trim()
+                if (link.isEmpty()) {
+                    loginMessage.text = "link ထည့်ပါ"
+                    return@setPositiveButton
+                }
+                loginMessage.text = "link စစ်နေသည်…"
+                Thread {
+                    val imported = Import.fetchAndConvert(link)
+                    runOnUiThread {
+                        if (imported == null) {
+                            loginMessage.text =
+                                "link မမှန်ပါ သို့မဟုတ် node မတွေ့ပါ၊ ပြန်စမ်းကြည့်ပါ"
+                        } else {
+                            Store.clearSession()
+                            Store.importLink = link
+                            Store.name = "Sub link"
+                            Store.nodeCount = imported.nodes
+                            Store.saveConfig(imported.configJson)
+                            showHome()
+                        }
+                    }
+                }.start()
+            }
+            .setNegativeButton("မလုပ်တော့ပါ", null)
+            .show()
     }
 
     private fun checkStatusOnLaunch() {
@@ -849,6 +899,30 @@ class MainActivity : Activity() {
         if (VpnService.prepare(this) != null) {
             AppLog.w("MainActivity", "fetchConfigAndConnect blocked: no VPN consent")
             requestVpnPermissionThenConnect()
+            return
+        }
+        // Generic import mode: refresh config from the user's own link.
+        val importLink = Store.importLink
+        if (!importLink.isNullOrBlank()) {
+            busy = true
+            connectButton.isEnabled = false
+            statusText.text = "config ယူနေသည်…"
+            Thread {
+                val imported = Import.fetchAndConvert(importLink)
+                runOnUiThread {
+                    busy = false
+                    if (imported != null) {
+                        Store.saveConfig(imported.configJson)
+                        Store.nodeCount = imported.nodes
+                        statusText.text = "ချိတ်နေသည်…"
+                        startVpnService()
+                    } else {
+                        connectWithCachedConfigOrError(
+                            "link ကနေ config မရပါ၊ ပြန်စမ်းကြည့်ပါ",
+                        )
+                    }
+                }
+            }.start()
             return
         }
         val token = Store.token

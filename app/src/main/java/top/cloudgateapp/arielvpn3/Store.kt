@@ -43,6 +43,11 @@ object Store {
         get() = prefs(appContext).getInt("node_count", 0)
         set(value) = prefs(appContext).edit().putInt("node_count", value).apply()
 
+    /** Generic import link (user's own sub/config link), if used. */
+    var importLink: String?
+        get() = prefs(appContext).getString("import_link", null)
+        set(value) = prefs(appContext).edit().putString("import_link", value).apply()
+
     var fallbackDeviceId: String?
         get() = prefs(appContext).getString("fallback_device_id", null)
         set(value) = prefs(appContext).edit().putString("fallback_device_id", value).apply()
@@ -67,6 +72,8 @@ object Store {
             .remove("days_left")
             .remove("last_status_ok")
             .remove("announcement")
+            .remove("import_link")
+            .remove("node_count")
             .apply()
         configFile().delete()
     }
