@@ -22,6 +22,11 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.TextPaint
+import android.text.method.LinkMovementMethod
+import android.text.style.ClickableSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -58,6 +63,7 @@ class MainActivity : Activity() {
     private lateinit var batteryButton: Button
 
     private var busy = false
+    private var lastAnnouncementRendered: String? = null
     private var lastStatus: VpnState.Status? = null
     private var pendingConnectAfterVpnPermission = false
     private var pendingConnectAfterNotificationPermission = false
@@ -331,6 +337,8 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { bottomMargin = dp(20) }
             visibility = View.GONE
+            movementMethod = LinkMovementMethod.getInstance()
+            highlightColor = Color.TRANSPARENT
         }
         homeLayout.addView(announcementText)
         connectButton = PowerButton(this).apply {
@@ -398,6 +406,39 @@ class MainActivity : Activity() {
         refreshHomeState()
     }
 
+    /** Make URLs and bare domains (e.g. poker.medcloud.click) in the
+     *  announcement tappable, opening the browser. */
+    private fun linkifyAnnouncement(text: String): CharSequence {
+        val pattern = Regex(
+            """https?://[^\s]+|(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?:/[^\s]*)?"""
+        )
+        val spannable = SpannableString(text)
+        for (match in pattern.findAll(text)) {
+            var end = match.range.last + 1
+            // Trim trailing sentence punctuation from the link.
+            while (end > match.range.first && text[end - 1] in ".,!?;:)]}\"'") end--
+            if (end <= match.range.first) continue
+            val raw = text.substring(match.range.first, end)
+            val url = if (raw.startsWith("http://") || raw.startsWith("https://")) raw
+            else "https://$raw"
+            spannable.setSpan(object : ClickableSpan() {
+                override fun onClick(widget: View) {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    } catch (e: Exception) {
+                        AppLog.log("announcement link open failed: ${e.message}")
+                    }
+                }
+
+                override fun updateDrawState(ds: TextPaint) {
+                    ds.color = Color.rgb(21, 101, 192)
+                    ds.isUnderlineText = true
+                }
+            }, match.range.first, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        return spannable
+    }
+
     private fun refreshHomeState() {
         if (!::homeLayout.isInitialized || homeLayout.visibility != View.VISIBLE) return
         if (::batteryButton.isInitialized) {
@@ -408,7 +449,11 @@ class MainActivity : Activity() {
         daysText.text = "သက်တမ်း ${Store.daysLeft} ရက် ကျန်ပါတယ်"
         if (::announcementText.isInitialized) {
             val announcement = Store.announcement.trim()
-            announcementText.text = if (announcement.isEmpty()) "" else "📢 $announcement"
+            if (announcement != lastAnnouncementRendered) {
+                lastAnnouncementRendered = announcement
+                announcementText.text =
+                    if (announcement.isEmpty()) "" else linkifyAnnouncement("📢 $announcement")
+            }
             announcementText.visibility = if (announcement.isEmpty()) View.GONE else View.VISIBLE
         }
         val status = VpnState.status
