@@ -2,7 +2,6 @@ package top.cloudgateapp.arielvpn3
 
 import android.Manifest
 import android.app.Activity
-import android.app.AppOpsManager
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -56,14 +55,12 @@ class MainActivity : Activity() {
     private lateinit var powerLabel: TextView
     private lateinit var statusText: TextView
     private lateinit var batteryButton: Button
-    private lateinit var autostartButton: Button
 
     private var busy = false
     private var lastStatus: VpnState.Status? = null
     private var pendingConnectAfterVpnPermission = false
     private var pendingConnectAfterNotificationPermission = false
     private var batterySettingsOpened = false
-    private var autostartSettingsOpened = false
     private var lastBatteryCheckMs = 0L
     private var cachedBatteryUnrestricted = false
 
@@ -219,17 +216,6 @@ class MainActivity : Activity() {
             }
             refreshHomeState()
         }
-        if (autostartSettingsOpened) {
-            autostartSettingsOpened = false
-            if (::statusText.isInitialized && !busy && !VpnState.isBusy) {
-                statusText.text = if (isAutostartVerifiedOn()) {
-                    "Autostart ဖွင့်ပြီးပါပြီ"
-                } else {
-                    "Autostart စာရင်းထဲမှာ ဒီ app ကို ဖွင့်ပေးပါ။ ဖွင့်ပြီးရင် ဒီခလုတ် ဆက်ပေါ်နေနိုင်ပါတယ်"
-                }
-            }
-            refreshHomeState()
-        }
         handler.post(pollRunnable)
     }
 
@@ -367,17 +353,6 @@ class MainActivity : Activity() {
             setOnClickListener { onBatteryClicked() }
         }
         homeLayout.addView(batteryButton)
-        autostartButton = Button(this).apply {
-            text = "Autostart ဖွင့်ပေးပါ"
-            textSize = 16f
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(52),
-            ).apply { topMargin = dp(4); bottomMargin = dp(12) }
-            visibility = View.GONE
-            setOnClickListener { onAutostartClicked() }
-        }
-        homeLayout.addView(autostartButton)
         homeLayout.addView(Button(this).apply {
             text = "Log ကြည့်ရန်"
             textSize = 14f
@@ -414,16 +389,6 @@ class MainActivity : Activity() {
         if (::batteryButton.isInitialized) {
             batteryButton.visibility =
                 if (isBatteryUnrestricted()) View.GONE else View.VISIBLE
-        }
-        if (::autostartButton.isInitialized) {
-            // Only OEMs with an autostart manager; hide only when
-            // verified ON (MIUI AppOps). Undetectable = stays visible.
-            autostartButton.visibility =
-                if (hasAutostartManager() && !isAutostartVerifiedOn()) {
-                    View.VISIBLE
-                } else {
-                    View.GONE
-                }
         }
         nameText.text = Store.name
         daysText.text = "သက်တမ်း ${Store.daysLeft} ရက် ကျန်ပါတယ်"
@@ -789,103 +754,6 @@ class MainActivity : Activity() {
                 }.isSuccess
         }
         batterySettingsOpened = opened
-    }
-
-
-    // ---- Autostart (OEM managers) ----
-
-    private fun manufacturer(): String =
-        Build.MANUFACTURER?.lowercase().orEmpty()
-
-    private fun hasAutostartManager(): Boolean {
-        val m = manufacturer()
-        return isXiaomiDevice() ||
-            m.contains("oppo") || m.contains("realme") ||
-            m.contains("oneplus") || m.contains("vivo") ||
-            m.contains("iqoo") || m.contains("huawei") ||
-            m.contains("honor")
-    }
-
-    /**
-     * Verified ON only where detectable: MIUI autostart is AppOps
-     * op 10008 (MODE_ALLOWED = on). Other OEMs expose no public
-     * check, so this returns false and the button stays visible -
-     * never tap-to-hide (owner rule).
-     */
-    private fun isAutostartVerifiedOn(): Boolean {
-        if (!isXiaomiDevice()) return false
-        return try {
-            val appOps = getSystemService(APP_OPS_SERVICE) as? AppOpsManager
-                ?: return false
-            // checkOpNoThrow(int,...) is hidden API; reflect it.
-            val mode = appOps.javaClass.getMethod(
-                "checkOpNoThrow",
-                Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType,
-                String::class.java,
-            ).invoke(appOps, 10008, android.os.Process.myUid(), packageName) as Int
-            mode == AppOpsManager.MODE_ALLOWED
-        } catch (e: Exception) {
-            AppLog.w("MainActivity", "autostart op check failed: ${e.message}")
-            false
-        }
-    }
-
-    private fun onAutostartClicked() {
-        val m = manufacturer()
-        val candidates = mutableListOf<Pair<String, String>>()
-        when {
-            isXiaomiDevice() -> candidates +=
-                "com.miui.securitycenter" to
-                    "com.miui.permcenter.autostart.AutoStartManagementActivity"
-            m.contains("oneplus") -> candidates +=
-                "com.oneplus.security" to
-                    "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity"
-            m.contains("oppo") || m.contains("realme") -> {
-                candidates += "com.coloros.safecenter" to
-                    "com.coloros.safecenter.permission.startup.StartupAppListActivity"
-                candidates += "com.oppo.safe" to
-                    "com.oppo.safe.permission.startup.StartupAppListActivity"
-                candidates += "com.coloros.safecenter" to
-                    "com.coloros.safecenter.startupapp.StartupAppListActivity"
-            }
-            m.contains("vivo") || m.contains("iqoo") -> {
-                candidates += "com.vivo.permissionmanager" to
-                    "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"
-                candidates += "com.iqoo.secure" to
-                    "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager"
-            }
-            m.contains("huawei") || m.contains("honor") -> {
-                candidates += "com.huawei.systemmanager" to
-                    "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"
-                candidates += "com.hihonor.systemmanager" to
-                    "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity"
-            }
-        }
-        var opened = false
-        for ((pkg, cls) in candidates) {
-            opened = runCatching {
-                startActivity(Intent().apply {
-                    component = ComponentName(pkg, cls)
-                })
-            }.isSuccess
-            if (opened) break
-        }
-        if (!opened) {
-            // Fallback: app details settings page.
-            opened = runCatching {
-                startActivity(
-                    Intent(
-                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.parse("package:$packageName"),
-                    ),
-                )
-            }.isSuccess
-        }
-        if (opened && ::statusText.isInitialized) {
-            statusText.text = "Autostart စာရင်းထဲမှာ ဒီ app ကို ဖွင့်ပေးပါ"
-        }
-        autostartSettingsOpened = opened
     }
 
     private fun fetchConfigAndConnect() {
