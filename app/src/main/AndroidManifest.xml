@@ -15,6 +15,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- MIUI PowerKeeper provider (battery "No restrictions" verification).
+         Ignored on non-MIUI devices. -->
+    <uses-permission android:name="miui.permission.powerkeeper.HIDDEN_MODE_PROVIDER" />
 
     <application
         android:allowBackup="false"
