@@ -47,42 +47,7 @@ jobs:
           profile: pixel_6
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: |
-            set -u
-            adb install -r app/build/outputs/apk/debug/app-x86_64-debug.apk
-            adb shell pm grant top.cloudgateapp.arielvpn3 android.permission.POST_NOTIFICATIONS || true
-            adb logcat -c
-            adb shell am start -n top.cloudgateapp.arielvpn3/.MainActivity --es voucher "$TEST_VOUCHER" --ez autoconnect true --ez selftest true --es device_id emulator-ci-fixed
-            for i in $(seq 1 30); do
-              adb shell uiautomator dump /sdcard/window_dump.xml > /dev/null 2>&1 || true
-              adb pull /sdcard/window_dump.xml /tmp/window_dump.xml > /dev/null 2>&1 || true
-              if grep -q 'text="OK"' /tmp/window_dump.xml 2>/dev/null; then
-                BOUNDS=$(grep -o 'text="OK"[^>]*bounds="[^"]*"' /tmp/window_dump.xml | grep -o 'bounds="[^"]*"' | head -1)
-                echo "VPN dialog OK bounds: $BOUNDS"
-                X=$(echo "$BOUNDS" | sed -E 's/bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]"/\1 \3/' | awk '{print int(($1+$2)/2)}')
-                Y=$(echo "$BOUNDS" | sed -E 's/bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]"/\2 \4/' | awk '{print int(($1+$2)/2)}')
-                echo "Tapping OK at $X $Y"
-                adb shell input tap "$X" "$Y"
-                break
-              fi
-              sleep 2
-            done
-            RESULT=""
-            for i in $(seq 1 48); do
-              if adb logcat -d | grep -q 'SELFTEST.*OK google='; then RESULT=OK; break; fi
-              if adb logcat -d | grep -q 'SELFTEST.*FAIL'; then RESULT=FAIL; break; fi
-              sleep 5
-            done
-            echo "===== SELFTEST lines ====="
-            adb logcat -d | grep -E 'SELFTEST' || true
-            echo "===== App / core log (tail) ====="
-            adb logcat -d | grep -E 'MainActivity|ArielVpnService|Platform|sing-box|SELFTEST' | tail -n 300 || true
-            adb logcat -d > emulator-logcat.txt || true
-            if [ "$RESULT" != "OK" ]; then
-              echo "::error::Emulator VPN self-test did not pass (RESULT=$RESULT)"
-              exit 1
-            fi
-            echo "Emulator VPN self-test PASSED"
+          script: bash tools/emulator-test.sh
       - name: Upload logcat
         if: always()
         uses: actions/upload-artifact@v4
