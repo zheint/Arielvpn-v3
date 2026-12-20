@@ -79,15 +79,7 @@ class MainActivity : Activity() {
         }
     }
 
-    // Announcement auto-refresh: users should not need to close/reopen
-    // the app to see a new admin announcement. Poll while visible.
-    private val announcementRunnable = object : Runnable {
-        override fun run() {
-            refreshAnnouncement()
-            handler.postDelayed(this, 60_000)
-        }
-    }
-
+    // Announcement refresh onResume + Connect press only (no timer).
     private fun refreshAnnouncement() {
         val token = Store.token
         if (token.isNullOrBlank() || announcementRefreshInFlight) return
@@ -253,13 +245,11 @@ class MainActivity : Activity() {
         }
         handler.removeCallbacks(pollRunnable)
         handler.post(pollRunnable)
-        handler.removeCallbacks(announcementRunnable)
-        handler.post(announcementRunnable)
+        refreshAnnouncement()
     }
 
     override fun onPause() {
         handler.removeCallbacks(pollRunnable)
-        handler.removeCallbacks(announcementRunnable)
         super.onPause()
     }
 
@@ -669,6 +659,7 @@ class MainActivity : Activity() {
     // ---- Connect / disconnect ----
 
     private fun onConnectClicked() {
+        refreshAnnouncement()
         if (VpnState.isConnected) {
             disconnectService()
             statusText.text = "ဖြုတ်ပြီးပါပြီ"
