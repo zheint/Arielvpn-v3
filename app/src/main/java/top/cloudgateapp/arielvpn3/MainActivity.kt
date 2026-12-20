@@ -68,6 +68,7 @@ class MainActivity : Activity() {
     private var pendingConnectAfterVpnPermission = false
     private var pendingConnectAfterNotificationPermission = false
     private var batterySettingsOpened = false
+    private var announcementRefreshInFlight = false
     private var lastBatteryCheckMs = 0L
     private var cachedBatteryUnrestricted = false
 
@@ -76,6 +77,33 @@ class MainActivity : Activity() {
             refreshHomeState()
             handler.postDelayed(this, 500)
         }
+    }
+
+    // Announcement auto-refresh: users should not need to close/reopen
+    // the app to see a new admin announcement. Poll while visible.
+    private val announcementRunnable = object : Runnable {
+        override fun run() {
+            refreshAnnouncement()
+            handler.postDelayed(this, 60_000)
+        }
+    }
+
+    private fun refreshAnnouncement() {
+        val token = Store.token
+        if (token.isNullOrBlank() || announcementRefreshInFlight) return
+        if (!::homeLayout.isInitialized || homeLayout.visibility != View.VISIBLE) return
+        announcementRefreshInFlight = true
+        Thread {
+            val result = Api.status(token)
+            runOnUiThread {
+                announcementRefreshInFlight = false
+                if (result is Api.Result.Success) {
+                    saveSession(result.json)
+                    refreshHomeState()
+                }
+                // Errors ignored: keep showing last announcement.
+            }
+        }.start()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -223,11 +251,15 @@ class MainActivity : Activity() {
             }
             refreshHomeState()
         }
+        handler.removeCallbacks(pollRunnable)
         handler.post(pollRunnable)
+        handler.removeCallbacks(announcementRunnable)
+        handler.post(announcementRunnable)
     }
 
     override fun onPause() {
         handler.removeCallbacks(pollRunnable)
+        handler.removeCallbacks(announcementRunnable)
         super.onPause()
     }
 
