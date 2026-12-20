@@ -9,11 +9,11 @@ adb shell am start -n top.cloudgateapp.arielvpn3/.MainActivity \
   --ez selftest true \
   --es device_id emulator-ci-fixed
 for i in $(seq 1 30); do
-  adb shell uiautomator dump /sdcard/window_dump.xml > /dev/null 2>&1 || true
-  adb pull /sdcard/window_dump.xml /tmp/window_dump.xml > /dev/null 2>&1 || true
-  if grep -q 'text="OK"' /tmp/window_dump.xml 2>/dev/null; then
-    BOUNDS=$(grep -o 'text="OK"[^>]*bounds="[^"]*"' /tmp/window_dump.xml | grep -o 'bounds="[^"]*"' | head -1)
-    echo "VPN dialog OK bounds: $BOUNDS"
+  adb exec-out uiautomator dump /dev/tty > /tmp/window_dump.xml 2>/dev/null || true
+  if [ "$i" = "5" ]; then echo "--- window dump sample ---"; head -c 3000 /tmp/window_dump.xml; echo; fi
+  if grep -qE 'text="OK"|button1' /tmp/window_dump.xml 2>/dev/null; then
+    BOUNDS=$(grep -oE '(text="OK"|resource-id="android:id/button1")[^>]*bounds="[^"]*"' /tmp/window_dump.xml | grep -o 'bounds="[^"]*"' | head -1)
+    echo "VPN dialog bounds: $BOUNDS"
     X=$(echo "$BOUNDS" | sed -E 's/bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]"/\1 \3/' | awk '{print int(($1+$2)/2)}')
     Y=$(echo "$BOUNDS" | sed -E 's/bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]"/\2 \4/' | awk '{print int(($1+$2)/2)}')
     echo "Tapping OK at $X $Y"
