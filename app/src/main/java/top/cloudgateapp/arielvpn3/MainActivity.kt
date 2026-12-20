@@ -426,7 +426,7 @@ class MainActivity : Activity() {
                     try {
                         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                     } catch (e: Exception) {
-                        AppLog.log("announcement link open failed: ${e.message}")
+                        AppLog.e("MainActivity", "announcement link open failed: ${e.message}")
                     }
                 }
 
