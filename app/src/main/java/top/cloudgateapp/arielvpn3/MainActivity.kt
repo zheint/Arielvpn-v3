@@ -817,11 +817,13 @@ class MainActivity : Activity() {
         return try {
             val appOps = getSystemService(APP_OPS_SERVICE) as? AppOpsManager
                 ?: return false
-            val mode = appOps.checkOpNoThrow(
-                10008,
-                android.os.Process.myUid(),
-                packageName,
-            )
+            // checkOpNoThrow(int,...) is hidden API; reflect it.
+            val mode = appOps.javaClass.getMethod(
+                "checkOpNoThrow",
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+                String::class.java,
+            ).invoke(appOps, 10008, android.os.Process.myUid(), packageName) as Int
             mode == AppOpsManager.MODE_ALLOWED
         } catch (e: Exception) {
             AppLog.w("MainActivity", "autostart op check failed: ${e.message}")
