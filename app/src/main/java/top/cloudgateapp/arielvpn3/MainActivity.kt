@@ -59,6 +59,7 @@ class MainActivity : Activity() {
     private var lastStatus: VpnState.Status? = null
     private var pendingConnectAfterVpnPermission = false
     private var pendingConnectAfterNotificationPermission = false
+    private var batterySettingsOpened = false
 
     private val pollRunnable = object : Runnable {
         override fun run() {
@@ -197,6 +198,18 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (batterySettingsOpened) {
+            // Back from battery settings. MIUI "No restrictions" does
+            // not set isIgnoringBatteryOptimizations, so remember the
+            // step as done or the button would show forever on Mi.
+            batterySettingsOpened = false
+            Store.batteryStepDone = true
+            if (::statusText.isInitialized && !busy && !VpnState.isBusy) {
+                statusText.text =
+                    "Battery restriction ပိတ်ပြီးပါပြီ။ Mi ဖုန်းဆို Settings မှာ Autostart ကိုလည်း ဖွင့်ပေးပါ"
+            }
+            refreshHomeState()
+        }
         handler.post(pollRunnable)
     }
 
@@ -369,7 +382,11 @@ class MainActivity : Activity() {
         if (!::homeLayout.isInitialized || homeLayout.visibility != View.VISIBLE) return
         if (::batteryButton.isInitialized) {
             batteryButton.visibility =
-                if (isIgnoringBatteryOptimizations()) View.GONE else View.VISIBLE
+                if (isIgnoringBatteryOptimizations() || Store.batteryStepDone) {
+                    View.GONE
+                } else {
+                    View.VISIBLE
+                }
         }
         nameText.text = Store.name
         daysText.text = "သက်တမ်း ${Store.daysLeft} ရက် ကျန်ပါတယ်"
@@ -641,12 +658,13 @@ class MainActivity : Activity() {
             Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
             Uri.parse("package:$packageName"),
         )
-        runCatching { startActivity(direct) }
-            .onFailure {
-                runCatching {
-                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                }
-            }
+        // Only mark the step done when settings actually opened and
+        // the user returns (handled in onResume).
+        val opened = runCatching { startActivity(direct) }.isSuccess ||
+            runCatching {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }.isSuccess
+        batterySettingsOpened = opened
     }
 
     private fun fetchConfigAndConnect() {
