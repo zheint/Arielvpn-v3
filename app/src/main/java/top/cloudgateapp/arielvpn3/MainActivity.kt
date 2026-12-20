@@ -209,7 +209,7 @@ class MainActivity : Activity() {
             lastBatteryCheckMs = 0L
             if (::statusText.isInitialized && !busy && !VpnState.isBusy) {
                 statusText.text = if (isBatteryUnrestricted()) {
-                    "Battery restriction ပိတ်ပြီးပါပြီ။ Mi ဖုန်းဆို Settings မှာ Autostart ကိုလည်း ဖွင့်ပေးပါ"
+                    "Battery restriction ပိတ်ပြီးပါပြီ"
                 } else {
                     "Battery restriction မပိတ်ရသေးပါ။ ခလုတ်နှိပ်ပြီး No restrictions ကို ရွေးပေးပါ"
                 }
