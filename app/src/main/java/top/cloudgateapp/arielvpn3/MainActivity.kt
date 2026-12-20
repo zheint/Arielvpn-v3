@@ -51,6 +51,7 @@ class MainActivity : Activity() {
     private lateinit var loginMessage: TextView
     private lateinit var nameText: TextView
     private lateinit var daysText: TextView
+    private lateinit var announcementText: TextView
     private lateinit var connectButton: PowerButton
     private lateinit var powerLabel: TextView
     private lateinit var statusText: TextView
@@ -319,6 +320,19 @@ class MainActivity : Activity() {
             setPadding(0, dp(6), 0, dp(28))
         }
         homeLayout.addView(daysText)
+        announcementText = TextView(this).apply {
+            textSize = 16f
+            gravity = Gravity.CENTER
+            setTextColor(Color.rgb(7, 20, 38))
+            setBackgroundColor(Color.rgb(254, 243, 199))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(20) }
+            visibility = View.GONE
+        }
+        homeLayout.addView(announcementText)
         connectButton = PowerButton(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(200), dp(200))
             contentDescription = "ချိတ်ရန်"
@@ -392,6 +406,11 @@ class MainActivity : Activity() {
         }
         nameText.text = Store.name
         daysText.text = "သက်တမ်း ${Store.daysLeft} ရက် ကျန်ပါတယ်"
+        if (::announcementText.isInitialized) {
+            val announcement = Store.announcement.trim()
+            announcementText.text = if (announcement.isEmpty()) "" else "📢 $announcement"
+            announcementText.visibility = if (announcement.isEmpty()) View.GONE else View.VISIBLE
+        }
         val status = VpnState.status
         if (status != lastStatus) {
             // Haptic on real state transitions only.
@@ -527,6 +546,7 @@ class MainActivity : Activity() {
             name = json.optString("name"),
             expires = json.optLong("expires", 0L),
             daysLeft = json.optInt("days_left", 0),
+            announcement = json.optString("announcement"),
         )
     }
 

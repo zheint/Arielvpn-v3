@@ -35,6 +35,10 @@ object Store {
         get() = prefs(appContext).getLong("last_status_ok", 0L)
         set(value) = prefs(appContext).edit().putLong("last_status_ok", value).apply()
 
+    var announcement: String
+        get() = prefs(appContext).getString("announcement", "") ?: ""
+        set(value) = prefs(appContext).edit().putString("announcement", value).apply()
+
     var nodeCount: Int
         get() = prefs(appContext).getInt("node_count", 0)
         set(value) = prefs(appContext).edit().putInt("node_count", value).apply()
@@ -43,12 +47,13 @@ object Store {
         get() = prefs(appContext).getString("fallback_device_id", null)
         set(value) = prefs(appContext).edit().putString("fallback_device_id", value).apply()
 
-    fun saveSession(token: String, name: String, expires: Long, daysLeft: Int) {
+    fun saveSession(token: String, name: String, expires: Long, daysLeft: Int, announcement: String = "") {
         prefs(appContext).edit()
             .putString("token", token)
             .putString("name", name)
             .putLong("expires", expires)
             .putInt("days_left", daysLeft)
+            .putString("announcement", announcement)
             .putLong("last_status_ok", System.currentTimeMillis())
             .apply()
     }
@@ -61,6 +66,7 @@ object Store {
             .remove("expires")
             .remove("days_left")
             .remove("last_status_ok")
+            .remove("announcement")
             .apply()
         configFile().delete()
     }
