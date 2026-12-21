@@ -14,7 +14,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
 import android.net.IpPrefix
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -87,6 +91,9 @@ class ArielVpnService : VpnService(), CommandServerHandler {
     private var commandServer: CommandServer? = null
     private var logClient: CommandClient? = null
     private var tunFd: ParcelFileDescriptor? = null
+    @Volatile private var monitoring = false
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val uplinkNetworks = mutableSetOf<Network>()
 
     override fun onCreate() {
         super.onCreate()
@@ -173,6 +180,7 @@ class ArielVpnService : VpnService(), CommandServerHandler {
             VpnState.errorMessage = null
             startForegroundCompat("Arielvpn-v3 ချိတ်ထားပါတယ်")
             AppLog.i(TAG, "core started")
+            startConnectivityMonitoring()
         } catch (e: Exception) {
             AppLog.e(TAG, "core start failed", e)
             VpnState.status = VpnState.Status.ERROR
@@ -180,6 +188,86 @@ class ArielVpnService : VpnService(), CommandServerHandler {
             cleanupCore()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
+        }
+    }
+
+    /**
+     * While connected, internet dropping must not keep showing
+     * connected (owner 2026-12-21): (1) uplink NetworkCallback -
+     * last non-VPN internet network lost => error + stop;
+     * (2) tunnel probe every 60s, 2 consecutive failures => error.
+     */
+    private fun startConnectivityMonitoring() {
+        monitoring = true
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (cm != null) {
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    synchronized(uplinkNetworks) { uplinkNetworks.add(network) }
+                }
+                override fun onLost(network: Network) {
+                    val empty = synchronized(uplinkNetworks) {
+                        uplinkNetworks.remove(network); uplinkNetworks.isEmpty()
+                    }
+                    AppLog.w(TAG, "uplink lost, empty=$empty status=${VpnState.status}")
+                    if (empty && VpnState.status == VpnState.Status.STARTED) {
+                        failDisconnected("အင်တာနက် ပြတ်သွားပါတယ်။ Wi-Fi/mobile data စစ်ပြီး ပြန်ချိတ်ပါ")
+                    }
+                }
+            }
+            networkCallback = cb
+            runCatching { cm.registerNetworkCallback(request, cb) }
+                .onFailure { AppLog.w(TAG, "network callback register failed", it) }
+        }
+        Thread {
+            var consecutiveFailures = 0
+            while (monitoring && VpnState.status == VpnState.Status.STARTED) {
+                Thread.sleep(60_000)
+                if (!monitoring || VpnState.status != VpnState.Status.STARTED) break
+                if (probeOnce()) {
+                    consecutiveFailures = 0
+                } else {
+                    consecutiveFailures++
+                    AppLog.w(TAG, "monitor probe failed x$consecutiveFailures")
+                    if (consecutiveFailures >= 2 &&
+                        VpnState.status == VpnState.Status.STARTED
+                    ) {
+                        failDisconnected("အင်တာနက် မရတော့ပါ။ ပြန်ချိတ်ကြည့်ပါ")
+                        break
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun failDisconnected(message: String) {
+        if (VpnState.status != VpnState.Status.STARTED) return
+        AppLog.e(TAG, "failDisconnected: $message")
+        VpnState.status = VpnState.Status.ERROR
+        VpnState.errorMessage = message
+        executor.execute {
+            cleanupCore()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    private fun probeOnce(): Boolean {
+        return try {
+            val conn = URL("https://www.gstatic.com/generate_204")
+                .openConnection() as HttpURLConnection
+            conn.connectTimeout = 4000
+            conn.readTimeout = 4000
+            conn.instanceFollowRedirects = false
+            val code = conn.responseCode
+            conn.disconnect()
+            code in 200..399
+        } catch (e: Exception) {
+            false
         }
     }
 
@@ -266,6 +354,15 @@ class ArielVpnService : VpnService(), CommandServerHandler {
     }
 
     private fun cleanupCore() {
+        monitoring = false
+        networkCallback?.let { cb ->
+            runCatching {
+                (getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager)
+                    ?.unregisterNetworkCallback(cb)
+            }
+        }
+        networkCallback = null
+        synchronized(uplinkNetworks) { uplinkNetworks.clear() }
         tunEstablished = false
         logClient?.let { runCatching { it.disconnect() } }
         logClient = null
