@@ -16,10 +16,11 @@ object Api {
     private const val TAG = "Api"
     private val BASES = listOf(
         "https://v3.cloudgateapp.top",
+        "https://a3.aariel.website",
         "https://api3.cloudgateapp.top",
     )
     private const val TIMEOUT_MS = 10_000
-    const val APP_VERSION = "1.1.0"
+    const val APP_VERSION = "1.1.1"
 
     sealed class Result {
         data class Success(val json: JSONObject) : Result()
