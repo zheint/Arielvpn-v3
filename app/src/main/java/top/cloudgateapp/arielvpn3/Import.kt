@@ -106,10 +106,10 @@ object Import {
 
     private fun tunInbound(): JSONObject = JSONObject()
         .put("type", "tun").put("tag", "tun-in")
-        .put("address", JSONArray(listOf("172.19.0.1/30", "fdfe:dcba:9876::1/126")))
+        .put("address", JSONArray(listOf("172.19.0.1/30")))
         .put("auto_route", true).put("strict_route", true)
         .put("stack", "mixed").put("mtu", 9000)
-        .put("route_address", JSONArray(listOf("0.0.0.0/0", "::/0")))
+        .put("route_address", JSONArray(listOf("0.0.0.0/0")))
 
     // ---- URI parsing (mirrors backend sb_parse_*) ----
 

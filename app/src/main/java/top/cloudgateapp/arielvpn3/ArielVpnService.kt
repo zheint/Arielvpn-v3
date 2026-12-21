@@ -41,6 +41,8 @@ import io.nekohasekai.libbox.SetupOptions
 import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.net.InetAddress
 import java.util.concurrent.Executors
 
@@ -160,6 +162,13 @@ class ArielVpnService : VpnService(), CommandServerHandler {
                 error("VPN tunnel မတက်ပါ (openTun မခေါ်ရသေးပါ)")
             }
             startLogClient()
+            // Truly-connected gate (owner 2026-12-21): core up is not
+            // enough. Probe through the tunnel; only then green.
+            // App sockets are not protect()ed, so this HTTP request
+            // traverses the TUN like user traffic.
+            if (!probeTunnel()) {
+                error("အင်တာနက် မရပါ။ Wi-Fi/mobile data စစ်ပြီး ပြန်ချိတ်ပါ")
+            }
             VpnState.status = VpnState.Status.STARTED
             VpnState.errorMessage = null
             startForegroundCompat("Arielvpn-v3 ချိတ်ထားပါတယ်")
@@ -172,6 +181,36 @@ class ArielVpnService : VpnService(), CommandServerHandler {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
+    }
+
+    /**
+     * Verify real internet through the tunnel before showing
+     * connected. Retries while urltest picks a node. ~30s worst case.
+     */
+    private fun probeTunnel(): Boolean {
+        val urls = listOf(
+            "https://www.gstatic.com/generate_204",
+            "https://www.google.com/generate_204",
+        )
+        repeat(8) { attempt ->
+            for (url in urls) {
+                try {
+                    val conn = URL(url).openConnection() as HttpURLConnection
+                    conn.connectTimeout = 3000
+                    conn.readTimeout = 3000
+                    conn.instanceFollowRedirects = false
+                    val code = conn.responseCode
+                    conn.disconnect()
+                    AppLog.i(TAG, "probe attempt=${attempt + 1} $url code=$code")
+                    if (code in 200..399) return true
+                } catch (e: Exception) {
+                    AppLog.w(TAG, "probe attempt=${attempt + 1} $url failed: ${e.message}")
+                }
+            }
+            if (VpnState.status != VpnState.Status.STARTING) return false
+            Thread.sleep(1500)
+        }
+        return false
     }
 
     /**

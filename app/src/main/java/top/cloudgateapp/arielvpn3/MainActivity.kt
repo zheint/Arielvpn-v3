@@ -13,6 +13,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
@@ -716,6 +718,14 @@ class MainActivity : Activity() {
             return
         }
         if (busy || VpnState.isBusy) return
+        // No uplink at all (Wi-Fi + mobile off): never start, never
+        // show connected. Owner report 2026-12-21.
+        if (!hasUplink()) {
+            AppLog.w("MainActivity", "connect blocked: no uplink network")
+            statusText.text = "အင်တာနက် မရှိပါ။ Wi-Fi သို့မဟုတ် mobile data ဖွင့်ပေးပါ"
+            connectButton.setPowerState(PowerButton.State.ERROR)
+            return
+        }
         // Sequence dialogs: notification permission first, then VPN
         // permission - never stack both system dialogs at once.
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -892,6 +902,19 @@ class MainActivity : Activity() {
                 }.isSuccess
         }
         batterySettingsOpened = opened
+    }
+
+    /** True if a non-VPN network with internet capability exists. */
+    private fun hasUplink(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return true
+        for (network in cm.allNetworks) {
+            val caps = cm.getNetworkCapabilities(network) ?: continue
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            ) return true
+        }
+        return false
     }
 
     private fun fetchConfigAndConnect() {
