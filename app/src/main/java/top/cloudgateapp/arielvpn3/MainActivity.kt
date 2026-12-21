@@ -265,6 +265,23 @@ class MainActivity : Activity() {
         resources.displayMetrics,
     ).toInt()
 
+
+    private fun telegramContactButton(): Button = Button(this).apply {
+        text = "Telegram မှ ဆက်သွယ်ရန် @arielvpnservice"
+        textSize = 15f
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(16) }
+        setOnClickListener {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/arielvpnservice")))
+            } catch (e: Exception) {
+                AppLog.e("MainActivity", "telegram link open failed: ${e.message}")
+            }
+        }
+    }
+
     private fun buildUi(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -339,6 +356,7 @@ class MainActivity : Activity() {
             ).apply { topMargin = dp(24) }
             setOnClickListener { showImportDialog() }
         })
+        loginLayout.addView(telegramContactButton())
         root.addView(loginLayout)
 
         // Home section
@@ -416,6 +434,7 @@ class MainActivity : Activity() {
             textSize = 14f
             setOnClickListener { showLogDialog() }
         })
+        homeLayout.addView(telegramContactButton())
         homeLayout.addView(Button(this).apply {
             text = "code ပြောင်းရန် / ထွက်ရန်"
             textSize = 14f

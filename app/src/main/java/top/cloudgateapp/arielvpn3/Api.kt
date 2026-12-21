@@ -19,7 +19,7 @@ object Api {
         "https://api3.cloudgateapp.top",
     )
     private const val TIMEOUT_MS = 10_000
-    const val APP_VERSION = "1.0.9"
+    const val APP_VERSION = "1.1.0"
 
     sealed class Result {
         data class Success(val json: JSONObject) : Result()
