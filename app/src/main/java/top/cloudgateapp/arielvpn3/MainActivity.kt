@@ -151,6 +151,12 @@ class MainActivity : Activity() {
         intent.getStringExtra("device_id")?.takeIf { it.isNotBlank() }?.let {
             DeviceId.debugOverride = it
         }
+        if (selftest) {
+            // Prove split-tunnel exclude_package injection is accepted by
+            // the core while this app's own traffic still uses the tunnel.
+            Store.splitPackages = setOf("com.android.chrome")
+            AppLog.i("SELFTEST", "split selection set: com.android.chrome")
+        }
         AppLog.i("SELFTEST", "START voucher=${!voucher.isNullOrEmpty()} autoconnect=$autoconnect selftest=$selftest")
         Thread {
             val baselineIp = if (selftest) selfTestTraceIp() else null
