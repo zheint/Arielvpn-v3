@@ -52,6 +52,11 @@ object Store {
         get() = prefs(appContext).getString("fallback_device_id", null)
         set(value) = prefs(appContext).edit().putString("fallback_device_id", value).apply()
 
+    /** Split tunnel: packages that bypass the VPN (direct). Default empty. */
+    var splitPackages: Set<String>
+        get() = prefs(appContext).getStringSet("split_packages", emptySet())?.toSet() ?: emptySet()
+        set(value) = prefs(appContext).edit().putStringSet("split_packages", value).apply()
+
     fun saveSession(token: String, name: String, expires: Long, daysLeft: Int, announcement: String = "") {
         prefs(appContext).edit()
             .putString("token", token)

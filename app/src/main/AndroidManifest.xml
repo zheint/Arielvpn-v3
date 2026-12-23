@@ -19,6 +19,15 @@
          Ignored on non-MIUI devices. -->
     <uses-permission android:name="miui.permission.powerkeeper.HIDDEN_MODE_PROVIDER" />
 
+    <!-- Split tunnel app picker: launcher apps only, no QUERY_ALL_PACKAGES
+         (Play restricts that permission; WireGuard pattern). -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"

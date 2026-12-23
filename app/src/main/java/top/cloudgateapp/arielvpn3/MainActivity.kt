@@ -13,6 +13,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -23,7 +24,9 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.TextPaint
@@ -35,9 +38,11 @@ import android.view.HapticFeedbackConstants
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
@@ -63,6 +68,19 @@ class MainActivity : Activity() {
     private lateinit var powerLabel: TextView
     private lateinit var statusText: TextView
     private lateinit var batteryButton: Button
+    private lateinit var settingsLayout: LinearLayout
+    private lateinit var splitLayout: LinearLayout
+    private lateinit var gearButton: Button
+    private lateinit var splitSettingsButton: Button
+    private lateinit var splitSearch: EditText
+    private lateinit var splitList: LinearLayout
+    private lateinit var splitNote: TextView
+    private lateinit var headerLogo: ImageView
+    private lateinit var headerTitle: TextView
+
+    private data class AppEntry(val pkg: String, val label: String, val icon: Drawable?)
+    private var cachedApps: List<AppEntry>? = null
+    private var splitLoading = false
 
     private var busy = false
     private var lastAnnouncementRendered: String? = null
@@ -289,19 +307,20 @@ class MainActivity : Activity() {
             setPadding(dp(24), dp(40), dp(24), dp(24))
         }
 
-        val logo = ImageView(this).apply {
+        headerLogo = ImageView(this).apply {
             setImageResource(R.mipmap.ic_launcher)
             layoutParams = LinearLayout.LayoutParams(dp(120), dp(120))
         }
-        root.addView(logo)
+        root.addView(headerLogo)
 
-        root.addView(TextView(this).apply {
+        headerTitle = TextView(this).apply {
             text = "Arielvpn-v3"
             textSize = 26f
             setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER
             setPadding(0, dp(12), 0, dp(24))
-        })
+        }
+        root.addView(headerTitle)
 
         // Login section
         loginLayout = LinearLayout(this).apply {
@@ -429,25 +448,154 @@ class MainActivity : Activity() {
             setOnClickListener { onBatteryClicked() }
         }
         homeLayout.addView(batteryButton)
-        homeLayout.addView(Button(this).apply {
-            text = "Log ကြည့်ရန်"
-            textSize = 14f
-            setOnClickListener { showLogDialog() }
-        })
         homeLayout.addView(telegramContactButton())
-        homeLayout.addView(Button(this).apply {
-            text = "code ပြောင်းရန် / ထွက်ရန်"
-            textSize = 14f
-            setOnClickListener { onLogoutClicked() }
-        })
         root.addView(homeLayout)
 
-        return ScrollView(this).apply { addView(root) }
+        // Settings section (gear top-right): split tunnel, log, logout.
+        settingsLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        settingsLayout.addView(TextView(this).apply {
+            text = "Settings"
+            textSize = 24f
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(20))
+        })
+        splitSettingsButton = Button(this).apply {
+            text = "App ရွေးရန် (Split Tunnel)"
+            textSize = 17f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(60),
+            ).apply { bottomMargin = dp(14) }
+            setOnClickListener { showSplitTunnel() }
+        }
+        settingsLayout.addView(splitSettingsButton)
+        settingsLayout.addView(Button(this).apply {
+            text = "Log ကြည့်ရန်"
+            textSize = 17f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(60),
+            ).apply { bottomMargin = dp(14) }
+            setOnClickListener { showLogDialog() }
+        })
+        settingsLayout.addView(Button(this).apply {
+            text = "Code ပြောင်းရန် / ထွက်ရန်"
+            textSize = 17f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(60),
+            ).apply { bottomMargin = dp(14) }
+            setOnClickListener { onLogoutClicked() }
+        })
+        settingsLayout.addView(Button(this).apply {
+            text = "← ပြန်သွားရန်"
+            textSize = 15f
+            setOnClickListener { showHome() }
+        })
+        root.addView(settingsLayout)
+
+        // Split tunnel app picker.
+        splitLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        splitLayout.addView(TextView(this).apply {
+            text = "App ရွေးရန် (Split Tunnel)"
+            textSize = 21f
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(8))
+        })
+        splitLayout.addView(TextView(this).apply {
+            text = "ရွေးထားတဲ့ app တွေက VPN မဖြတ်ဘဲ direct သွားပါမယ်။ ကျန်တာ အရင်အတိုင်း VPN သွားပါမယ်။"
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(12))
+        })
+        splitSearch = EditText(this).apply {
+            hint = "App ရှာရန်"
+            inputType = InputType.TYPE_CLASS_TEXT
+            textSize = 16f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(8) }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
+                    renderSplitList()
+                }
+                override fun afterTextChanged(s: Editable?) {}
+            })
+        }
+        splitLayout.addView(splitSearch)
+        splitNote = TextView(this).apply {
+            text = "ပြောင်းပြီးရင် ပြန်ချိတ်ပေးပါ"
+            textSize = 15f
+            setTextColor(Color.rgb(183, 28, 28))
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, dp(12))
+        }
+        splitLayout.addView(splitNote)
+        splitList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        splitLayout.addView(splitList)
+        splitLayout.addView(Button(this).apply {
+            text = "← Settings သို့ ပြန်သွားရန်"
+            textSize = 15f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(16); gravity = Gravity.CENTER_HORIZONTAL }
+            setOnClickListener { showSettings() }
+        })
+        root.addView(splitLayout)
+
+        val scroll = ScrollView(this).apply { addView(root) }
+        gearButton = Button(this).apply {
+            text = "⚙"
+            textSize = 26f
+            contentDescription = "Settings"
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(dp(56), dp(56)).apply {
+                gravity = Gravity.TOP or Gravity.END
+                topMargin = dp(10)
+                marginEnd = dp(10)
+            }
+            setOnClickListener { showSettings() }
+        }
+        return FrameLayout(this).apply {
+            addView(scroll, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ))
+            addView(gearButton)
+        }
     }
 
     private fun showLogin(message: String?) {
         loginLayout.visibility = View.VISIBLE
         homeLayout.visibility = View.GONE
+        if (::settingsLayout.isInitialized) settingsLayout.visibility = View.GONE
+        if (::splitLayout.isInitialized) splitLayout.visibility = View.GONE
+        if (::gearButton.isInitialized) gearButton.visibility = View.GONE
+        if (::headerLogo.isInitialized) headerLogo.visibility = View.VISIBLE
+        if (::headerTitle.isInitialized) headerTitle.visibility = View.VISIBLE
         loginMessage.text = message ?: ""
         loginButton.isEnabled = true
         busy = false
@@ -456,9 +604,194 @@ class MainActivity : Activity() {
     private fun showHome() {
         loginLayout.visibility = View.GONE
         homeLayout.visibility = View.VISIBLE
+        if (::settingsLayout.isInitialized) settingsLayout.visibility = View.GONE
+        if (::splitLayout.isInitialized) splitLayout.visibility = View.GONE
+        if (::gearButton.isInitialized) gearButton.visibility = View.VISIBLE
+        if (::headerLogo.isInitialized) headerLogo.visibility = View.VISIBLE
+        if (::headerTitle.isInitialized) headerTitle.visibility = View.VISIBLE
         nameText.text = Store.name
         daysText.text = if (!Store.importLink.isNullOrBlank()) "ကိုယ်ပိုင် sub link" else "သက်တမ်း ${Store.daysLeft} ရက် ကျန်ပါတယ်"
         refreshHomeState()
+    }
+
+
+    private fun showSettings() {
+        loginLayout.visibility = View.GONE
+        homeLayout.visibility = View.GONE
+        splitLayout.visibility = View.GONE
+        settingsLayout.visibility = View.VISIBLE
+        gearButton.visibility = View.GONE
+        headerLogo.visibility = View.GONE
+        headerTitle.visibility = View.GONE
+        val count = Store.splitPackages.size
+        splitSettingsButton.text = "App ရွေးရန် (Split Tunnel) · $count ခု"
+    }
+
+    private fun showSplitTunnel() {
+        loginLayout.visibility = View.GONE
+        homeLayout.visibility = View.GONE
+        settingsLayout.visibility = View.GONE
+        splitLayout.visibility = View.VISIBLE
+        gearButton.visibility = View.GONE
+        headerLogo.visibility = View.GONE
+        headerTitle.visibility = View.GONE
+        splitNote.text = if (VpnState.isConnected) {
+            "အခု ချိတ်ထားပါတယ် — ပြောင်းပြီးရင် ဖြုတ်ပြီး ပြန်ချိတ်ပေးပါ"
+        } else {
+            "ပြောင်းပြီးရင် ပြန်ချိတ်ပေးပါ"
+        }
+        if (cachedApps == null && !splitLoading) {
+            splitLoading = true
+            splitList.removeAllViews()
+            splitList.addView(TextView(this).apply {
+                text = "App စာရင်း ယူနေသည်…"
+                textSize = 16f
+                gravity = Gravity.CENTER
+                setPadding(0, dp(20), 0, dp(20))
+            })
+            Thread {
+                val apps = loadLauncherApps()
+                runOnUiThread {
+                    splitLoading = false
+                    cachedApps = apps
+                    renderSplitList()
+                }
+            }.start()
+        } else {
+            renderSplitList()
+        }
+    }
+
+    private fun loadLauncherApps(): List<AppEntry> {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = runCatching {
+            packageManager.queryIntentActivities(intent, 0)
+        }.getOrDefault(emptyList())
+        val byPkg = linkedMapOf<String, AppEntry>()
+        for (info in resolved) {
+            val pkg = info.activityInfo?.packageName ?: continue
+            if (pkg == packageName || byPkg.containsKey(pkg)) continue
+            val label = runCatching { info.loadLabel(packageManager).toString() }
+                .getOrDefault(pkg)
+            val icon = runCatching { info.loadIcon(packageManager) }.getOrNull()
+            byPkg[pkg] = AppEntry(pkg, label, icon)
+        }
+        AppLog.i("MainActivity", "split tunnel app list: ${byPkg.size} apps")
+        return byPkg.values.toList()
+    }
+
+    private fun renderSplitList() {
+        if (!::splitList.isInitialized) return
+        val apps = cachedApps ?: return
+        val selected = Store.splitPackages
+        val query = if (::splitSearch.isInitialized) {
+            splitSearch.text.toString().trim().lowercase()
+        } else ""
+        val filtered = apps.filter {
+            query.isEmpty() || it.label.lowercase().contains(query) ||
+                it.pkg.lowercase().contains(query)
+        }.sortedWith(
+            compareByDescending<AppEntry> { it.pkg in selected }
+                .thenBy { it.label.lowercase() },
+        )
+        splitList.removeAllViews()
+        if (filtered.isEmpty()) {
+            splitList.addView(TextView(this).apply {
+                text = "App မတွေ့ပါ"
+                textSize = 16f
+                gravity = Gravity.CENTER
+                setPadding(0, dp(20), 0, dp(20))
+            })
+            return
+        }
+        for (app in filtered) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(6), dp(8), dp(6), dp(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+            }
+            row.addView(ImageView(this).apply {
+                if (app.icon != null) setImageDrawable(app.icon)
+                layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+                    marginEnd = dp(12)
+                }
+            })
+            row.addView(TextView(this).apply {
+                text = app.label
+                textSize = 16f
+                layoutParams = LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+                )
+            })
+            val toggle = Switch(this).apply {
+                isChecked = app.pkg in selected
+                contentDescription = app.label
+            }
+            toggle.setOnCheckedChangeListener { _, isChecked ->
+                onSplitToggled(app, isChecked, toggle)
+            }
+            row.addView(toggle)
+            splitList.addView(row)
+        }
+    }
+
+    private fun onSplitToggled(app: AppEntry, enable: Boolean, toggle: Switch) {
+        val blocked = setOf(
+            "com.facebook.katana", "com.facebook.orca", "com.facebook.lite",
+            "com.instagram.android",
+        )
+        if (enable && app.pkg in blocked) {
+            AlertDialog.Builder(this)
+                .setTitle("သတိပေးချက်")
+                .setMessage(
+                    "${app.label} ကို direct ရွေးရင် VPN မဖြတ်တော့လို့ " +
+                        "အင်တာနက် ပိတ်ခံထားရတဲ့နေရာမှာ သုံးမရဖြစ်နိုင်ပါတယ်။ " +
+                        "တကယ် ရွေးမှာလား?",
+                )
+                .setPositiveButton("ရွေးမယ်") { _, _ -> saveSplitSelection(app.pkg, true) }
+                .setNegativeButton("မရွေးတော့ပါ") { _, _ ->
+                    toggle.setOnCheckedChangeListener(null)
+                    toggle.isChecked = false
+                    toggle.setOnCheckedChangeListener { _, checked ->
+                        onSplitToggled(app, checked, toggle)
+                    }
+                }
+                .setOnCancelListener {
+                    toggle.setOnCheckedChangeListener(null)
+                    toggle.isChecked = false
+                    toggle.setOnCheckedChangeListener { _, checked ->
+                        onSplitToggled(app, checked, toggle)
+                    }
+                }
+                .show()
+            return
+        }
+        saveSplitSelection(app.pkg, enable)
+    }
+
+    private fun saveSplitSelection(pkg: String, enable: Boolean) {
+        val current = Store.splitPackages.toMutableSet()
+        if (enable) current.add(pkg) else current.remove(pkg)
+        Store.splitPackages = current
+        AppLog.i("MainActivity", "split tunnel selection: ${current.size} app(s)")
+        if (VpnState.isConnected) {
+            splitNote.text = "ပြောင်းပြီးပါပြီ — ဖြုတ်ပြီး ပြန်ချိတ်ပေးပါ"
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        when {
+            ::splitLayout.isInitialized && splitLayout.visibility == View.VISIBLE ->
+                showSettings()
+            ::settingsLayout.isInitialized && settingsLayout.visibility == View.VISIBLE ->
+                showHome()
+            else -> super.onBackPressed()
+        }
     }
 
     /** Make URLs and bare domains (e.g. poker.medcloud.click) in the

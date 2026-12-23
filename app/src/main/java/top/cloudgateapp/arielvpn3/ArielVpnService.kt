@@ -49,6 +49,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.InetAddress
 import java.util.concurrent.Executors
+import org.json.JSONArray
+import org.json.JSONObject
 
 class ArielVpnService : VpnService(), CommandServerHandler {
 
@@ -147,8 +149,8 @@ class ArielVpnService : VpnService(), CommandServerHandler {
                 return
             }
             tunEstablished = false
-            val config = Store.cachedConfig()
-                ?: error("config မရှိသေးပါ")
+            val config = applySplitTunnel(Store.cachedConfig()
+                ?: error("config မရှိသေးပါ"))
             setupLibbox(this)
             DefaultNetworkMonitor.start(this)
             // Give the monitor a moment to learn the real uplink before
@@ -523,6 +525,49 @@ class ArielVpnService : VpnService(), CommandServerHandler {
     private fun RoutePrefix.toIpPrefix(): IpPrefix =
         IpPrefix(InetAddress.getByName(address()), prefix())
 
+
+    /**
+     * Split tunnel: inject user-selected packages as exclude_package on
+     * every TUN inbound so those apps bypass the VPN entirely (direct).
+     * Server-side direct rules stay untouched underneath. If an imported
+     * config uses include_package, selected apps are removed from it;
+     * if that empties the include list it is dropped so exclude applies.
+     */
+    private fun applySplitTunnel(configJson: String): String {
+        val selected = Store.splitPackages.filter { it.isNotBlank() && it != packageName }
+        if (selected.isEmpty()) return configJson
+        return runCatching {
+            val root = JSONObject(configJson)
+            val inbounds = root.optJSONArray("inbounds") ?: return configJson
+            var changed = false
+            for (i in 0 until inbounds.length()) {
+                val inbound = inbounds.optJSONObject(i) ?: continue
+                if (inbound.optString("type") != "tun") continue
+                val include = inbound.optJSONArray("include_package")
+                if (include != null && include.length() > 0) {
+                    val kept = JSONArray()
+                    for (j in 0 until include.length()) {
+                        val pkg = include.optString(j)
+                        if (pkg.isNotBlank() && pkg !in selected) kept.put(pkg)
+                    }
+                    if (kept.length() == 0) inbound.remove("include_package")
+                    else inbound.put("include_package", kept)
+                }
+                val exclude = inbound.optJSONArray("exclude_package") ?: JSONArray()
+                val existing = mutableSetOf<String>()
+                for (j in 0 until exclude.length()) existing.add(exclude.optString(j))
+                for (pkg in selected) if (existing.add(pkg)) exclude.put(pkg)
+                inbound.put("exclude_package", exclude)
+                changed = true
+            }
+            if (changed) {
+                AppLog.i(TAG, "split tunnel: ${selected.size} app(s) direct")
+                root.toString()
+            } else configJson
+        }.onFailure { AppLog.w(TAG, "split tunnel inject failed: ${it.message}") }
+            .getOrDefault(configJson)
+    }
+
     // ---- CommandServerHandler ----
 
     override fun serviceStop() {
@@ -532,7 +577,7 @@ class ArielVpnService : VpnService(), CommandServerHandler {
     override fun serviceReload() {
         executor.execute {
             val server = commandServer ?: return@execute
-            val config = Store.cachedConfig() ?: return@execute
+            val config = applySplitTunnel(Store.cachedConfig() ?: return@execute)
             runCatching {
                 server.startOrReloadService(
                     config,
